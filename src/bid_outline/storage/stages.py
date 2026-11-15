@@ -6,7 +6,9 @@ from bid_outline.export.markdown import write_atomic
 from .artifact_store import ArtifactStore
 
 
-STAGES = ('candidates', 'organized', 'evaluation', 'merged', 'supplemented', 'directory')
+LEGACY_STAGES = ('candidates', 'organized', 'evaluation', 'merged', 'supplemented', 'directory')
+OVERALL_STAGES = ('candidates', 'organized', 'framework', 'technical', 'analyzed', 'expanded', 'draft', 'directory')
+STAGES = tuple(dict.fromkeys(OVERALL_STAGES + LEGACY_STAGES))
 CONTRACT = 'directory-stage-input-1'
 
 

@@ -3,6 +3,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 TASKS = {
+    'G01': ('形成评审框架依据', '03_framework'),
+    'G02': ('融合格式与评审框架', '03_framework'),
+    'G03': ('一级技术范围判断', '04_technical_scope'),
     'R01': ('目录章节结构分析', '00_structure_repair'),
     'R02': ('根据结构分析恢复目录', '00_structure_repair'),
     'E01': ('目录辅助定位', '00_location'),

@@ -111,7 +111,11 @@ async def execute(args) -> dict:
         if args.reuse_calls_from:
             from .model.replay import ReplayCacheClient
             client = ReplayCacheClient(client, config.base_url, args.reuse_calls_from)
-        runner = WorkflowRunner(directory, config, client)
+        runner_type = WorkflowRunner
+        if config.stop_after in {'framework', 'technical', 'analyzed', 'expanded', 'draft'}:
+            from .workflow.overall_runner import OverallRunner
+            runner_type = OverallRunner
+        runner = runner_type(directory, config, client)
         try:
             result = await runner.run(document, resume=args.command == "resume",
                                       **({'stage_input': stage_input} if stage_input else {}))
