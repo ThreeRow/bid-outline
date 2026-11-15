@@ -3,6 +3,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 TASKS = {
+    'R01': ('目录章节结构分析', '00_structure_repair'),
+    'R02': ('根据结构分析恢复目录', '00_structure_repair'),
     'E01': ('目录辅助定位', '00_location'),
     'E00': ('局部相关性判断', '00_screening'),
     'E02': ('多点锚定提取', '01_organization'),
@@ -24,7 +26,7 @@ TASKS = {
     'F03': ('目录结构整理', '07_structure'),
     'F04': ('标题与格式整理', '08_final'),
 }
-VERSION = 'staged-refinement-1'
+VERSION = 'two-stage-structure-repair-1'
 
 CATEGORY_CONTENT = {
     'A': '投标文件技术部分的格式、组成、栏目和编制要求',
@@ -63,6 +65,12 @@ def no_content(task, text):
 
 def render(task, inputs, *, provider='openai'):
     prompt = (Path(__file__).with_name('prompts') / 'text' / f'{task}.txt').read_text(encoding='utf-8').strip()
+    return render_prompt(prompt, inputs, provider=provider)
+
+
+def render_prompt(prompt, inputs, *, provider='openai'):
+    """Also renders review-only drafts without registering a runnable task."""
+    prompt = prompt.strip()
     role, instructions = prompt.split('\n\n', 1)
     data = []
     if inputs.get('material_context'):

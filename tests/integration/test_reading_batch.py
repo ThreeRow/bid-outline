@@ -102,3 +102,16 @@ def test_batch_file_concurrency_and_failure_isolation(tmp_path,monkeypatch):
     assert state['final_directories']==3
     assert all(x['status']=='incomplete' for x in state['items'][1:])
     assert state['items'][1]['unprocessed_count']==1
+
+
+def test_batch_stops_at_organized_with_no_generation_calls(tmp_path):
+    args = fixture(tmp_path, 1)
+    args.stop_after = 'organized'
+    assert asyncio.run(batch.run(args)) == 0
+    state = json.loads((args.output / 'batch.json').read_text())
+    assert state['stop_after'] == 'organized' and state['final_directories'] == 0
+    output = args.output / 'S01/generation'
+    result = json.loads((output / 'exports/provenance.json').read_text())
+    assert result['checkpoints'][-1]['stage'] == 'organized'
+    assert {x['task_type'] for x in result['stages']} == {'E01', 'N01-A'}
+    assert not (output / 'exports/backbone.md').exists()

@@ -12,11 +12,50 @@ from .common import identity, now
 from .extraction import Extraction
 from .text_runner import TextWorkflowRunner
 from .directory_flow import DirectoryFlow
+from bid_outline.storage.stages import StageArchive, STAGES
+from bid_outline.storage.runtime_source import capture_source
+from bid_outline.storage.directory_history import DirectoryHistory
+from bid_outline.model.budget import TaskExecutionError
 
-FLOW_VERSION = 'collaborative-directory-6'
+FLOW_VERSION = 'collaborative-directory-7'
 
 
 class CollaborativeRunner(TextWorkflowRunner):
+    async def call(self, task, material, parents, name):
+        item = await super().call(task, material, parents, name)
+        if task in {'N01-A', 'N02-A', 'N02-B', 'N03', 'N04', 'N05',
+                    'E03-A', 'E03-D', 'F01', 'F02', 'F03', 'F04'}:
+            history = DirectoryHistory(self.repository, self.artifacts)
+            decision = history.submit('reply:' + item['task_id'], item['task_id'], item['artifact_id'])
+            item['directory_decision_artifact_id'] = decision['decision_artifact_id']
+            item['directory_version_artifact_id'] = decision.get('version_artifact_id')
+            if decision.get('repair_attempts'):
+                if decision['status'] == 'adopted':
+                    aid = decision['repair_artifact_id']
+                    return {**item, 'text': self.artifacts.get(aid)['text'], 'artifact_id': aid,
+                            'original_artifact_id': item['artifact_id']}
+            elif decision['status'] == 'repair_required':
+                diagnostic = '\n'.join(d['message'] for d in decision['parse']['diagnostics'])
+                analysis = await self.attempt('R01', TextMaterial(item['text'],
+                    '待分析的原始目录；本次处理范围与原任务一致。\n程序发现的结构疑点：\n' + diagnostic),
+                    [item['artifact_id']], '目录结构分析：' + name)
+                if analysis and analysis['text'].strip() not in {'无', '无法判断'}:
+                    restored = await self.attempt('R02', TextMaterial(
+                        '原始目录结果：\n' + item['text'] + '\n\n章节结构分析：\n' + analysis['text']),
+                        [item['artifact_id'], analysis['artifact_id']], '根据分析恢复目录：' + name)
+                    if restored:
+                        decision = history.apply_repair(decision['update_id'], restored['artifact_id'])
+                        item['directory_decision_artifact_id'] = decision['decision_artifact_id']
+                        item['directory_version_artifact_id'] = decision.get('version_artifact_id')
+                        if decision['status'] == 'adopted':
+                            return {**restored, 'directory_decision_artifact_id': decision['decision_artifact_id'],
+                                'directory_version_artifact_id': decision['version_artifact_id'],
+                                'original_artifact_id': item['artifact_id'],
+                                'structure_analysis_artifact_id': analysis['artifact_id']}
+            if not item.get('no_content') and decision['status'] != 'adopted':
+                raise TaskExecutionError('目录未采用：' + decision['status'] + '；原答与两阶段结构修复调用已留档')
+        return item
+
     async def organize(self, located, parent):
         # The locator already owns one complete, non-overlapping section block.
         return await super().organize(located, parent, adaptive=True)
@@ -37,30 +76,65 @@ class CollaborativeRunner(TextWorkflowRunner):
                 return {**result, 'requires_consolidation': task != 'N01-A' and not result.get('no_content')}
         return await self.call(task, material, parents, name)
 
-    async def run(self, document=None, *, resume=False):
+    async def run(self, document=None, *, resume=False, stage_input=None):
         previous = self.repository.get_run()
         prompts = identity('prompts_', {task: self.messages(task, '') for task in TASKS})
+        source_files = capture_source()
+        source_identity = identity('source_', {name: item['sha256'] for name, item in source_files.items()})
+        archive = StageArchive(self.run_dir, self.artifacts)
+        imported = None
+        import_id = None
+        if stage_input is not None:
+            if resume or previous:
+                raise ValueError('stage input requires a new run, not resume')
+            imported = archive.read_input(stage_input)
+            if imported['data']['stage'] not in {'organized', 'evaluation', 'merged', 'supplemented'}:
+                raise ValueError('stage import supports organized/evaluation/merged/supplemented inputs')
+            if STAGES.index(self.config.stop_after) <= STAGES.index(imported['data']['stage']):
+                raise ValueError('stage endpoint must follow the imported input')
+            payload = imported['data']['payload']
+            required = {'organized', 'located_ranges', 'issues', 'unprocessed', 'drafts', 'directory_items'}
+            if not required <= payload.keys() or set(payload['organized']) != set('ABC'):
+                raise ValueError('incompatible stage payload')
+            # Validate document and referenced item identities before mutating the target.
+            document = Document.model_validate(imported['envelopes'][imported['data']['document_artifact_id']]['data'])
+            for item in [x for values in payload['organized'].values() for x in values] + [
+                    x[1] for x in payload['drafts']] + payload['directory_items']:
+                if item['artifact_id'] not in imported['envelopes']:
+                    raise ValueError('stage item missing from dependency graph')
+                if imported['envelopes'][item['artifact_id']]['data'].get('text') != item['text']:
+                    raise ValueError('stage item text does not match its artifact')
+            import_id = archive.import_input(imported)
         if resume:
             prior_config = dict(previous.get('config_snapshot', {})) if previous else {}
             prior_stop = prior_config.pop('stop_after', 'directory')
             new_config = self.config.model_dump(mode='json', exclude={'stop_after'})
             if not previous or any((previous.get('flow_version') != FLOW_VERSION,
                     previous.get('code_version') != __version__, previous.get('rules_version') != RULES_VERSION,
+                    previous.get('source_identity') != source_identity,
                     prior_config != new_config,
                     previous.get('prompt_identity') != prompts)):
                 raise ValueError('resume flow/config/code/rules/prompts differ; create a new run')
-            ranks = {'candidates': 0, 'organized': 1, 'directory': 2}
+            ranks = {name: index for index, name in enumerate(STAGES)}
             if ranks[self.config.stop_after] < ranks[prior_stop]:
                 raise ValueError('resume stage endpoint cannot move backwards')
             document = Document.model_validate(self.artifacts.get(previous['document_artifact_id']))
+            if previous.get('stage_import_id'):
+                import_id = previous['stage_import_id']
+                record = self.artifacts.get(import_id)
+                imported = {'data': self.artifacts.get(record['checkpoint_artifact_id'])}
         elif previous:
             raise ValueError('run already exists; resume or create a new run')
         if document is None:
             raise ValueError('a document is required')
-        source_id = previous['document_artifact_id'] if previous else self.artifacts.put('document', document.model_dump(mode='json'))
+        source_id = (previous['document_artifact_id'] if previous else imported['data']['document_artifact_id']
+                     if imported else self.artifacts.put('document', document.model_dump(mode='json')))
+        source_snapshot_id = self.artifacts.put('runtime_source', {'files': source_files})
         self.manifest = {'run_id': previous['run_id'] if previous else identity('run_', [str(self.run_dir.resolve()), now()]),
             'flow_version': FLOW_VERSION, 'code_version': __version__, 'rules_version': RULES_VERSION,
             'config_snapshot': self.config.model_dump(mode='json'), 'prompt_identity': prompts,
+            'source_identity': source_identity, 'source_snapshot_artifact_id': source_snapshot_id,
+            'stage_import_id': import_id,
             'document_artifact_id': source_id, 'stage': 'location', 'status': 'running',
             'started_at': previous['started_at'] if previous else now(), 'prompt_status': 'provisional_awaiting_user_design',
             'reader_name': document.reader_name, 'reader_version': document.reader_version,
@@ -71,14 +145,52 @@ class CollaborativeRunner(TextWorkflowRunner):
         current = final = None
         directory_flow = DirectoryFlow(self)
         directory_items = []
+        drafts = []
+        checkpoints = []
+        start = STAGES.index(imported['data']['stage']) if imported else -1
+        endpoint = STAGES.index(self.config.stop_after)
+        def needs(stage):
+            return start < STAGES.index(stage) <= endpoint
+        def checkpoint(stage):
+            payload = {'organized': organized, 'located_ranges': self.extraction.selected,
+                'drafts': drafts, 'directory_items': directory_items,
+                'issues': self.issues, 'unprocessed': self.unprocessed,
+                'directory_version_artifact_id': directory_flow.history.head('main'),
+                'consumption': directory_flow.consumption, 'refinements': directory_flow.refinements}
+            parents = [source_snapshot_id] + ([import_id] if import_id else []) + [
+                x['artifact_id'] for x in self.stages] + [
+                x['directory_decision_artifact_id'] for x in self.stages if x.get('directory_decision_artifact_id')] + [x['artifact_id'] for xs in organized.values() for x in xs] + [
+                x[1]['artifact_id'] for x in drafts] + [x['artifact_id'] for x in directory_items]
+            parents.extend(x['decision_artifact_id'] for x in directory_flow.versions)
+            if payload['directory_version_artifact_id']:
+                parents.append(payload['directory_version_artifact_id'])
+            checkpoints.append(archive.save(stage, payload, document_id=source_id, selection_id=selection_id,
+                provenance={k: self.manifest[k] for k in ('run_id', 'flow_version', 'code_version',
+                    'rules_version', 'config_snapshot', 'prompt_identity', 'source_identity',
+                    'source_snapshot_artifact_id')}, parents=parents))
         try:
-            for diagnostic in document.diagnostics:
+            for diagnostic in ([] if imported else document.diagnostics):
                 self.issues.append({'kind': 'reader_diagnostic', 'detail': diagnostic})
                 if isinstance(diagnostic, dict) and diagnostic.get('code', diagnostic.get('kind')) in {
                     'unrepresented_reader_block', 'reader_fragment_coverage_gap_or_overlap', 'missing_table_content', 'image_not_read'}:
                     self.unprocessed.append({'scope': 'upstream_reader', 'diagnostic': diagnostic})
-            ranges, selection_id = await self.extraction.locate()
-            if self.config.stop_after != 'candidates':
+            if imported:
+                data = imported['data']
+                payload = data['payload']
+                selection_id = data['selection_artifact_id']
+                self.extraction.selected = ranges = payload['located_ranges']
+                organized = payload['organized']
+                drafts, directory_items = payload['drafts'], payload['directory_items']
+                self.issues.extend(payload['issues'])
+                self.unprocessed.extend(payload['unprocessed'])
+                directory_flow.consumption = payload.get('consumption', [])
+                directory_flow.refinements = payload.get('refinements', [])
+                if payload.get('directory_version_artifact_id') and not directory_flow.history.head('main'):
+                    directory_flow.history.seed('main', payload['directory_version_artifact_id'])
+            else:
+                ranges, selection_id = await self.extraction.locate()
+                checkpoint('candidates')
+            if needs('organized'):
                 async def organize(located):
                     category, items = await self.organize(located, selection_id)
                     return located, category, items
@@ -93,25 +205,33 @@ class CollaborativeRunner(TextWorkflowRunner):
                     organized[category] = items
                     text = '\n\n'.join(x['text'] for x in items)
                     write_atomic(self.run_dir / f'stages/organized/{category}.md', text)
-            if self.config.stop_after == 'directory':
+                checkpoint('organized')
+            if endpoint >= STAGES.index('evaluation'):
                 generation_errors_start = len(self.unprocessed)
-                drafts = []
                 # A already is a directory; only B needs expansion after organization.
-                drafts.extend(('A', item) for item in organized['A'])
+                if needs('evaluation'):
+                    drafts.extend(('A', item) for item in organized['A'])
                 async def expand_evaluation(item):
                     expanded = await directory_flow.adaptive.transform('N02-B', [item], '根据评审要求展开目录')
                     # Generated pieces belong to one evaluation volume; use the
                     # directory-specific integration task, never ABC extraction.
                     return await directory_flow.adaptive.consolidate('D', expanded, force=True) if len(expanded) > 1 else expanded
-                for results in await self.extraction.parallel(expand_evaluation, organized['B']):
+                for results in await self.extraction.parallel(expand_evaluation, organized['B'] if needs('evaluation') else []):
                     drafts.extend(('B', result) for result in results if not result.get('no_content')
                                   and not result.get('processing_failed'))
-                for category, draft in drafts:
-                    directory_items = await directory_flow.update('N03', directory_items, draft)
-                for item in organized['C']:
-                    directory_items = await directory_flow.update('N04', directory_items, item)
-                if directory_items:
+                if needs('evaluation'):
+                    checkpoint('evaluation')
+                if needs('merged'):
+                    for category, draft in drafts:
+                        directory_items = await directory_flow.update('N03', directory_items, draft)
+                    checkpoint('merged')
+                if needs('supplemented'):
+                    for item in organized['C']:
+                        directory_items = await directory_flow.update('N04', directory_items, item)
+                    checkpoint('supplemented')
+                if directory_items and needs('directory'):
                     directory_items, final = await directory_flow.refine(directory_items)
+                if directory_items:
                     current = directory_flow.adaptive.save(directory_flow.joined(directory_items),
                         [x['artifact_id'] for x in directory_items]) if directory_items else None
                     if final:
@@ -119,10 +239,12 @@ class CollaborativeRunner(TextWorkflowRunner):
                             final = None
                     if final:
                         write_atomic(self.run_dir/'stages/final.md', final['text'])
-                else:
+                elif endpoint >= STAGES.index('merged'):
                     self.issues.append({'kind': 'no_directory_draft', 'detail': '无可用草稿，不编造目录'})
                 write_atomic(self.run_dir/'stages/c_consumption.json', json.dumps(directory_flow.consumption,
                     ensure_ascii=False, indent=2))
+                if needs('directory'):
+                    checkpoint('directory')
             if not ranges:
                 self.issues.append({'kind': 'no_selected_ranges', 'detail': '无已选完整范围，不代表全文没有要求'})
             status = 'incomplete' if self.unprocessed else 'completed_with_issues' if self.issues else 'completed'
@@ -133,12 +255,16 @@ class CollaborativeRunner(TextWorkflowRunner):
                 'final_artifact_id': final['artifact_id'] if final else None,
                 'draft_artifact_id': current['artifact_id'] if current else None,
                 'refinements': directory_flow.refinements, 'c_consumption': directory_flow.consumption,
+                'directory_versions': directory_flow.versions,
+                'directory_version_artifact_id': directory_flow.history.head('main'),
+                'checkpoints': checkpoints, 'stage_import_id': import_id,
                 'organized': {c: '\n\n'.join(x['text'] for x in items) for c, items in organized.items()},
                 'organized_artifacts': {c: [x['artifact_id'] for x in items] for c, items in organized.items()},
                 'located_ranges': self.extraction.selected, 'stages': self.stages, 'issues': self.issues,
                 'unprocessed_ranges': self.unprocessed,
                 'completion_scope': '位置限定候选及文本整理；未作全文漏提或目录语义验收'}
             result_id = self.artifacts.put('run_result', result, parents=[source_id, selection_id] +
+                [x['artifact_id'] for x in checkpoints] + ([import_id] if import_id else []) +
                 [x['artifact_id'] for x in self.stages] + [a for items in organized.values() for a in [x['artifact_id'] for x in items]] +
                 ([current['artifact_id']] if current else []) + ([final['artifact_id']] if final else []))
             self.manifest.update(status=status, stage='finished', finished_at=now(), result_artifact_id=result_id,

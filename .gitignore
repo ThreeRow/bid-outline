@@ -48,3 +48,9 @@ venv/
 .DS_Store
 *~
 *.swp
+
+!/docs/31_整体生成与目录树维护设计方向.md
+
+!/docs/32_整体生成与目录树维护实施规划.md
+!/docs/33_结构硬修复Prompt审阅稿.md
+!/docs/34_分阶段实现与测试记录.md

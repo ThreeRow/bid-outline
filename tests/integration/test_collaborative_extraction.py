@@ -267,7 +267,7 @@ def test_anchor_a_source_is_converted_to_directory_once(tmp_path):
     async def run():
         doc=document([(['投标文件格式'],'技术部分包括：总体技术方案、培训方案。')])
         answers={'E02':['起始句：技术部分包括：总体技术方案、培训方案。\n结束句：技术部分包括：总体技术方案、培训方案。'],
-            'N02-A':['总体技术方案\n培训方案'],'E03-A':['总体技术方案\n培训方案'],
+            'N02-A':['1 总体技术方案\n2 培训方案'],'E03-A':['1 总体技术方案\n2 培训方案'],
             'N05':['# 总体技术方案\n# 培训方案']}
         result,client=await execute(tmp_path,doc,answers,directory_assistance=False,extraction_mode='anchors')
         tasks=[r['_task_type'] for r in client.requests]

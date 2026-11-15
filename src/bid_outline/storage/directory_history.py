@@ -1,0 +1,214 @@
+"""Program-owned directory versions, separate from model text task adoption."""
+from collections import Counter
+import json
+from hashlib import sha256
+
+from bid_outline.model.text_directory import parse, render
+from bid_outline.export.markdown import write_atomic
+from .artifact_store import canonical
+from .repository import VersionConflict
+
+
+def identity(prefix, data):
+    return prefix + sha256(canonical(data)).hexdigest()
+
+
+class DirectoryHistory:
+    def __init__(self, repository, artifacts):
+        self.repository, self.artifacts = repository, artifacts
+        self.connection = repository.connection
+        self.connection.executescript('''
+            CREATE TABLE IF NOT EXISTS directory_heads (stream TEXT PRIMARY KEY, artifact_id TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS directory_updates (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        ''')
+
+    def head(self, stream):
+        row = self.connection.execute('SELECT artifact_id FROM directory_heads WHERE stream=?', (stream,)).fetchone()
+        return row[0] if row else None
+
+    def update(self, update_id):
+        row = self.connection.execute('SELECT data FROM directory_updates WHERE id=?', (update_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def find(self, stream, update_key):
+        return self.update(identity('du_', [stream, update_key]))
+
+    def seed(self, stream, artifact_id):
+        """Adopt an explicitly imported version without reminting node IDs."""
+        version = self.artifacts.get(artifact_id)
+        if version.get('contract') != 'directory-tree-1' or version.get('stream') != stream:
+            raise ValueError('incompatible imported directory version')
+        ids = {node['node_id'] for node in version['nodes']}
+        if len(ids) != len(version['nodes']):
+            raise ValueError('duplicate imported node identity')
+        by_id = {node['node_id']: node for node in version['nodes']}
+        orders = set()
+        for node in version['nodes']:
+            position = (node['parent_id'], node['order'])
+            if node['order'] < 1 or position in orders:
+                raise ValueError('invalid imported sibling order')
+            orders.add(position)
+            seen = set()
+            current = node
+            while current is not None:
+                if current['node_id'] in seen:
+                    raise ValueError('imported directory cycle')
+                seen.add(current['node_id'])
+                parent = current['parent_id']
+                if parent is not None and parent not in by_id:
+                    raise ValueError('imported directory parent missing')
+                current = by_id.get(parent)
+        if self.render_version(artifact_id) != version['text']:
+            raise ValueError('imported directory text disagrees with nodes')
+        with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            if self.head(stream) is not None:
+                raise VersionConflict('import requires an empty directory stream')
+            self.connection.execute('INSERT INTO directory_heads VALUES (?, ?)', (stream, artifact_id))
+
+    def _publish(self, record):
+        aid = self.artifacts.put('directory_decision', record,
+            parents=list(dict.fromkeys(x for x in [record['source_artifact_id'],
+                record.get('repair_artifact_id'), record.get('version_artifact_id'), record.get('expected_parent')]
+                if x)))
+        folder = self.repository.run_dir / 'stages' / 'directory_updates' / record['update_id'] / aid
+        write_atomic(folder / 'decision.json', json.dumps(record, ensure_ascii=False, indent=2) + '\n')
+        write_atomic(folder / 'parse.json', json.dumps(record['parse'], ensure_ascii=False, indent=2) + '\n')
+        if record.get('version_artifact_id'):
+            version = self.artifacts.get(record['version_artifact_id'])
+            write_atomic(folder / 'tree.json', json.dumps(version, ensure_ascii=False, indent=2) + '\n')
+            write_atomic(folder / 'directory.txt', version['text'])
+        return {**record, 'decision_artifact_id': aid}
+
+    def _save(self, record):
+        self.connection.execute('INSERT OR REPLACE INTO directory_updates VALUES (?, ?)',
+                                (record['update_id'], canonical(record).decode()))
+
+    def submit(self, stream, update_key, source_artifact_id, *, expected_parent=None,
+               allow_flat=False, target_title=None, max_depth=None, allow_empty=False, renames=None):
+        """Idempotently evaluate a complete directory reply and move one stream.
+
+        Rejected candidates are recorded but never move the head. Callers must
+        supply the prior version explicitly; a stale review cannot overwrite a
+        newer tree. Different A candidates use different streams until fusion.
+        """
+        source = self.artifacts.get(source_artifact_id)
+        text = source['text']
+        options = {'allow_flat': allow_flat, 'target_title': target_title, 'max_depth': max_depth,
+                   'allow_empty': allow_empty}
+        key = identity('du_', [stream, update_key])
+        signature = identity('input_', [source_artifact_id, expected_parent, options, renames or {}])
+        previous = self.update(key)
+        if previous:
+            if previous['signature'] != signature:
+                raise ValueError('directory update identity reused with different inputs')
+            return self._publish(previous)
+        record = {'update_id': key, 'stream': stream, 'update_key': update_key,
+            'source_artifact_id': source_artifact_id, 'expected_parent': expected_parent,
+            'signature': signature, 'options': options, 'renames': renames or {},
+            'repair_attempts': 0, 'semantic_quality': 'not_evaluated'}
+        tree = parse(text, **options)
+        return self._commit(record, tree)
+
+    def _commit(self, record, tree):
+        record['parse'] = {'status': tree.status, 'diagnostics': tree.diagnostics,
+            'candidate_text': render(tree.roots), 'depth': tree.depth, 'wrapper': tree.wrapper}
+        record['status'] = ('adopted' if tree.status == 'parse' else
+                            'repair_required' if tree.status == 'repair' else 'rejected')
+        record['version_artifact_id'] = None
+        with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            if self.head(record['stream']) != record['expected_parent']:
+                raise VersionConflict('directory head changed; refresh the input version')
+            if tree.status == 'parse':
+                version = self._version(record, tree)
+                parents = [record['source_artifact_id']] + [x for x in
+                    [record.get('repair_artifact_id'), record['expected_parent']] if x]
+                aid = self.artifacts.put('directory_version', version, parents=parents)
+                record['version_artifact_id'] = aid
+                self.connection.execute('INSERT OR REPLACE INTO directory_heads VALUES (?, ?)',
+                                        (record['stream'], aid))
+            self._save(record)
+        return self._publish(record)
+
+    def apply_repair(self, update_id, repaired_artifact_id):
+        """Consume one externally produced repair result. No model calls here.
+
+        Runtime repair task/prompt are intentionally not registered until the
+        user's prompt review. A duplicate result is idempotent; a second repair
+        answer cannot be substituted after the first has failed or succeeded.
+        """
+        record = self.update(update_id)
+        if record is None or record['parse']['status'] != 'repair' and not record['repair_attempts']:
+            raise ValueError('update is not eligible for structure repair')
+        if record['repair_attempts']:
+            if record.get('repair_artifact_id') != repaired_artifact_id:
+                raise ValueError('one structure repair result is already recorded')
+            return self._publish(record)
+        repaired = self.artifacts.get(repaired_artifact_id)
+        tree = parse(repaired['text'], **record['options'])
+        record['original_parse'] = record['parse']
+        record['repair_attempts'] = 1
+        record['repair_artifact_id'] = repaired_artifact_id
+        # Formatting repair may change hierarchy/numbering, never silently drop
+        # or invent titles. Matching normalized title multisets is a necessary
+        # preservation check, not a semantic completeness claim.
+        original = parse(self.artifacts.get(record['source_artifact_id'])['text'], **record['options'])
+        def titles(nodes):
+            return [n.title for n in nodes] + [x for n in nodes for x in titles(n.children)]
+        if Counter(titles(original.roots)) != Counter(titles(tree.roots)):
+            tree.diagnostics.append({'code': 'repair_content_changed',
+                'message': '结构修复改变标题内容或数量；保留上一有效树', 'line': None})
+            tree.issues.append(tree.diagnostics[-1]['message'])
+            tree.status = 'invalid'
+        return self._commit(record, tree)
+
+    def _version(self, record, tree):
+        old = self.artifacts.get(record['expected_parent']) if record['expected_parent'] else {'nodes': []}
+        by_id = {n['node_id']: n for n in old['nodes']}
+        renames = record['renames']
+        if set(renames) - by_id.keys() or any(not isinstance(t, str) or not t.strip() for t in renames.values()):
+            raise ValueError('invalid explicit rename')
+        siblings = {}
+        for node in old['nodes']:
+            siblings.setdefault((node['parent_id'], renames.get(node['node_id'], node['title'])), []).append(node)
+        output, reused, added, ambiguous = [], [], [], []
+        def visit(nodes, parent_id):
+            counts = Counter(node.title for node in nodes)
+            for order, node in enumerate(nodes, 1):
+                matches = siblings.get((parent_id, node.title), [])
+                if counts[node.title] == 1 and len(matches) == 1:
+                    node_id = matches[0]['node_id']
+                    reused.append(node_id)
+                else:
+                    node_id = identity('dn_', [record['update_id'], parent_id, order, node.title])
+                    added.append(node_id)
+                    if matches or counts[node.title] > 1:
+                        ambiguous.append({'title': node.title, 'parent_id': parent_id,
+                                          'old_candidates': [x['node_id'] for x in matches]})
+                output.append({'node_id': node_id, 'parent_id': parent_id, 'order': order, 'title': node.title})
+                visit(node.children, node_id)
+        visit(tree.roots, None)
+        return {'contract': 'directory-tree-1', 'stream': record['stream'],
+            'parent_version_id': record['expected_parent'], 'nodes': output,
+            'update_id': record['update_id'], 'source_artifact_id': record['source_artifact_id'],
+            'repair_artifact_id': record.get('repair_artifact_id'), 'text': render(tree.roots),
+            'semantic_quality': 'not_evaluated', 'changes': {'reused': reused, 'added': added,
+                'removed_or_unmatched': sorted(set(by_id) - set(reused)),
+                'ambiguous_correspondence': ambiguous,
+                'renamed': {node_id: title for node_id, title in renames.items() if node_id in reused}}}
+
+    def render_version(self, artifact_id, *, numbered=False):
+        version = self.artifacts.get(artifact_id)
+        children = {}
+        for node in version['nodes']:
+            children.setdefault(node['parent_id'], []).append(node)
+        lines = []
+        def visit(parent, prefix):
+            for node in sorted(children.get(parent, []), key=lambda n: n['order']):
+                current = prefix + [node['order']]
+                number = '.'.join(map(str, current)) + ' ' if numbered else ''
+                lines.append('  ' * len(prefix) + number + node['title'])
+                visit(node['node_id'], current)
+        visit(None, [])
+        return '\n'.join(lines)

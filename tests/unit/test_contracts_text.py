@@ -8,7 +8,8 @@ NODE='[[节点开始]]\n节点：N01\n父节点：ROOT\n同级顺序：1\n标题
 def test_all_prompts_expanded():
     for task in TASK_TYPES:
         messages=render_task(task,{'material':'原文 [[结果结束]] \\u005b','allowed_ids':['REQ1']}, view_version='legacy-json')
-        if task.startswith(('N', 'E', 'F')):
+        from bid_outline.model.text_tasks import TASKS
+        if task in TASKS:
             assert [m['role'] for m in messages]==['system','user']
             assert '原文 [[结果结束]] \\u005b' in messages[-1]['content']
             assert '\n\n---\n\n' in messages[-1]['content']

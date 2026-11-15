@@ -101,7 +101,8 @@ async def execute(args) -> dict:
         config.extraction_mode = args.extraction_mode
     with run_lock(directory):
         document = None
-        if args.command == "run":
+        stage_input = getattr(args, 'stage_input', None)
+        if args.command == "run" and stage_input is None:
             input_path = invoke_reader(args, config) if args.reader == "docx" else args.input
             document = read_document(input_path, reader="reading" if args.reader == "docx" else args.reader)
         if args.reuse_calls_from and config.provider == 'train':
@@ -112,7 +113,8 @@ async def execute(args) -> dict:
             client = ReplayCacheClient(client, config.base_url, args.reuse_calls_from)
         runner = WorkflowRunner(directory, config, client)
         try:
-            result = await runner.run(document, resume=args.command == "resume")
+            result = await runner.run(document, resume=args.command == "resume",
+                                      **({'stage_input': stage_input} if stage_input else {}))
             output = args.output or directory / "exports"
             exports = export_result(result, output)
             return {"status": result["status"], "run": str(directory), "exports": exports,
@@ -161,14 +163,17 @@ def main(argv=None) -> int:
     check.add_argument("--config", type=Path)
     check.add_argument("--check-service", action="store_true")
     run = sub.add_parser("run")
-    run.add_argument("--input", type=Path, required=True)
+    inputs = run.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--input", type=Path)
+    inputs.add_argument('--stage-input', type=Path, help='显式导入已结束run的阶段checkpoint；建立新run，不恢复源任务')
     run.add_argument("--reader", choices=["reading", "sample", "docx"], default="reading")
     run.add_argument("--reading-module", type=Path, default=Path(__file__).resolve().parents[2] / "document-reading")
     for command in (run, sub.add_parser("resume")):
         command.add_argument("--run", type=Path, required=True)
         command.add_argument("--output", type=Path, help="最终结果目录")
         command.add_argument("--config", type=Path)
-        command.add_argument('--stop-after', choices=['candidates', 'organized', 'directory'], help='运行阶段终点；resume可向后推进并复用已采用提取')
+        from bid_outline.storage.stages import STAGES
+        command.add_argument('--stop-after', choices=STAGES, help='运行阶段终点；resume可向后推进并复用已采用提取')
         command.add_argument('--extraction-mode', choices=['direct', 'anchors'], help='块直接整理或多点锚定提取')
         command.add_argument("--fake-responses", type=Path, help="预设文本响应JSON；只验证流程，不证明语义质量")
         command.add_argument("--reuse-calls-from", type=Path, action="append", default=[],

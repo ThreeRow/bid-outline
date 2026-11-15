@@ -23,10 +23,11 @@ sys.path.insert(0,str(ROOT/'src'))
 from bid_outline import __version__
 from bid_outline.config import AppConfig, load_config
 from bid_outline.export.markdown import write_atomic
+from bid_outline.storage.stages import STAGES
 
 
 def stamp():
-    return datetime.now(ZoneInfo('Europe/Berlin')).isoformat(timespec='seconds')
+    return datetime.now(ZoneInfo('America/New_York')).isoformat(timespec='seconds')
 
 
 def save(path, value):
@@ -58,7 +59,7 @@ def configured(args):
         timeout_seconds=args.http_timeout,train_timeout_seconds=args.task_timeout,
         train_poll_timeout_seconds=args.poll_timeout,train_poll_interval_seconds=5.0,
         temperature=0.0,thinking_default=False,thinking_by_task={},train_enable_thinking=False,
-        stop_after='directory',directory_assistance=True,extraction_mode='direct',transport_retries=0)
+        stop_after=getattr(args,'stop_after','directory'),directory_assistance=True,extraction_mode='direct',transport_retries=0)
     result=AppConfig.model_validate(data)
     if not args.fake_responses and (not result.tokenizer or not Path(result.tokenizer).is_dir()):
         raise ValueError('real execution requires an existing local tokenizer')
@@ -107,7 +108,8 @@ async def run(args):
     save(config_path,config.model_dump(mode='json'))
     start=time.monotonic()
     manifest={'status':'running','pid':os.getpid(),'started_at':stamp(),'code_version':__version__,
-        'simulation':bool(args.fake_responses),'scope':'existing document-reading → complete ABC extraction → final directory',
+        'simulation':bool(args.fake_responses),'scope':'existing document-reading → '+config.stop_after,
+        'stop_after':config.stop_after,
         'parallel_files':args.parallel_files,'max_in_flight_per_file':config.max_in_flight,
         'max_total_in_flight':args.parallel_files*config.max_in_flight,
         'train_batch_size':config.train_batch_size,'train_max_batches_per_file':config.train_max_batches,
@@ -152,7 +154,7 @@ async def run(args):
             before=time.monotonic()
             item.update(status='running',started_at=stamp())
             command=[sys.executable,'-B','-m','bid_outline','run','--reader','reading','--input',item['reading'],
-                '--config',str(config_path),'--run',str(folder/'generation'),'--stop-after','directory']
+                '--config',str(config_path),'--run',str(folder/'generation'),'--stop-after',config.stop_after]
             if args.fake_responses:
                 command+=['--fake-responses',str(args.fake_responses.resolve())]
             item['command']=command
@@ -251,6 +253,7 @@ def main():
     parser.add_argument('--task-timeout',type=positive,default=3600)
     parser.add_argument('--poll-timeout',type=positive,default=7200)
     parser.add_argument('--fake-responses',type=Path,help='Explicit offline integration check; no service calls')
+    parser.add_argument('--stop-after',choices=STAGES,default='directory')
     args=parser.parse_args()
     if len(set(args.samples))!=len(args.samples) or any(not __import__('re').fullmatch(r'S\d{2}',x) for x in args.samples):
         parser.error('samples must be unique S01-style identifiers')

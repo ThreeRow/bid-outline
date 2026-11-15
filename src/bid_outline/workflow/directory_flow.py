@@ -3,6 +3,8 @@ from bid_outline.export.markdown import write_atomic
 from bid_outline.model.text_directory import Heading, parse, render
 from bid_outline.model.text_tasks import TextMaterial
 from .adaptive_text import AdaptiveText
+from bid_outline.storage.directory_history import DirectoryHistory
+from .common import identity
 
 
 class DirectoryFlow:
@@ -11,6 +13,34 @@ class DirectoryFlow:
         self.adaptive = AdaptiveText(runner)
         self.consumption = []
         self.refinements = []
+        self.history = DirectoryHistory(runner.repository, runner.artifacts)
+        self.versions = []
+
+    def adopt(self, items, stage):
+        """Keep the accumulated program tree separate from individual replies."""
+        expected = self.history.head('main')
+        if not items and (stage != 'F01' or expected is None):
+            return True
+        parents = [x['artifact_id'] for x in items]
+        if not items:
+            parents = [expected] + [x['artifact_id'] for x in self.runner.stages if x['task_type'] == 'F01']
+        source = self.adaptive.save(self.joined(items), parents)
+        key = identity('snapshot_', [stage, source['artifact_id']])
+        existing = self.history.find('main', key)
+        # Replaying adopted logical tasks must not append another set of tree
+        # versions or move a later head backwards during resume.
+        if existing:
+            expected = existing['expected_parent']
+        decision = self.history.submit('main', key, source['artifact_id'], expected_parent=expected,
+                                       max_depth=4 if stage == 'final' else None,
+                                       allow_empty=stage == 'F01')
+        self.versions.append(decision)
+        if decision['status'] != 'adopted':
+            self.runner.unprocessed.append({'task_type': stage, 'scope': '累计目录树采用',
+                'parents': [source['artifact_id'], decision['decision_artifact_id']],
+                'error': '目录结构不能可靠采用；保留上一有效树，修复prompt待审阅'})
+            return False
+        return True
 
     def joined(self, items):
         return '\n\n'.join(x['text'] for x in items)
@@ -21,6 +51,14 @@ class DirectoryFlow:
                             '\n\n' + label + '：\n' + incoming, context)
 
     async def update(self, task, current, item):
+        previous = current
+        before = len(self.runner.unprocessed)
+        updated = await self._update(task, current, item)
+        if len(self.runner.unprocessed) > before:
+            return previous
+        return updated if self.adopt(updated, task) else previous
+
+    async def _update(self, task, current, item):
         """Check accumulated draft AND incoming material, not incoming alone."""
         before = len(self.runner.unprocessed)
         stage_start = len(self.runner.stages)
@@ -185,9 +223,12 @@ class DirectoryFlow:
         start_errors = len(self.runner.unprocessed)
         for task in ('F01', 'F02', 'F03', 'F04'):
             before = len(self.runner.unprocessed)
+            previous = current
             current = await self.adaptive.transform(task, current, {
                 'F01': '目录范围清理', 'F02': '响应表达整理', 'F03': '目录结构整理', 'F04': '标题与格式整理'}[task],
                 directory=True, allow_empty=task == 'F01')
+            if len(self.runner.unprocessed) > before or not self.adopt(current, task):
+                current = previous
             text = self.joined(current)
             record = {'task_type': task, 'artifact_ids': [x['artifact_id'] for x in current],
                       'text': text, 'status': 'processed' if len(self.runner.unprocessed) == before else 'partial_or_failed'}
@@ -207,5 +248,9 @@ class DirectoryFlow:
                 'error': '；'.join(problems + (['目录超过四级'] if too_deep else []))})
         final = None
         if current and len(self.runner.unprocessed) == start_errors:
-            final = self.adaptive.save(render(roots), [x['artifact_id'] for x in current], normalized=True)
+            if self.adopt(current, 'final'):
+                version = self.history.head('main')
+                final = self.adaptive.save(self.history.render_version(version),
+                    [version] + [x['artifact_id'] for x in current], normalized=True,
+                    directory_version_artifact_id=version)
         return current, final

@@ -1,6 +1,34 @@
 # 代码导引：模块、文件与运行流转
 
-核对日期：2026-11-12；当前版本0.16.0。默认工作流按完整章节块取正文。环境与约定见[PROJECT_CONTEXT](../PROJECT_CONTEXT.md)，设计与历史变更见[25号计划](25_规则与模型协同提取实现计划.md)。当前改变了选区职责，真实模型质量尚未验收。
+核对日期：2026-11-15；本工作区为基于0.16.0的0.19.0.dev0阶段开发版本，flow为collaborative-directory-7。新方向分阶段实施，尚未完成整链；旧框架生成与F01—F04仍保留作过渡，不代表已选定后续修订方案。真实语义质量尚未验收。
+
+设计入口：[31号方向](31_整体生成与目录树维护设计方向.md)、[32号实施规划](32_整体生成与目录树维护实施规划.md)。Prompt审阅入口：[33号结构硬修复审阅稿](33_结构硬修复Prompt审阅稿.md)。
+
+## 当前阶段开发入口
+
+- `storage/stages.py::StageArchive`：内容寻址checkpoint、read_input只读校验依赖图、显式导入新run。源run必须终态；导入保留来源和所有问题，不称跨版本resume。
+- `storage/runtime_source.py::capture_source`：冻结本次可执行包及prompt文本、哈希；runner把source_identity加入恢复校验。参数、代码或prompt改变后新建run。
+- `CollaborativeRunner.run`：新增evaluation（B展开）、merged（AB融合）、supplemented（C补充）检查终点；每阶段保存checkpoint。这里只开放已实现的阶段，不提前暴露未实现的review等终点。
+- `CollaborativeRunner.call`：目录任务在executor文本采用之后，进入独立结构采用。不可解析的文本仍保留调用成功审计，但不提供给下一业务消费者。
+- `model/text_directory.py::parse`：普通缩进、常见混合编号、明确局部包装；parse/repair/invalid/no_content分开。allow_flat与allow_empty是显式任务契约，默认不放行平铺或空目录。中间可超过四级，最终单独检查。
+- `storage/directory_history.py::DirectoryHistory`：独立轻量树版本、节点身份、原始来源、结构采用决定、版本前置校验及一次修复结果消费。SQLite新表directory_heads/directory_updates，不套旧P节点协议。
+- `DirectoryFlow.adopt`：保存累计main树；失败不更换已有树，恢复不重复追加同一更新。阶段导入可保留原树节点身份。
+- `model/text_tasks.py::render_prompt`：复用运行provider渲染来预览未注册prompt，不因此开放新的模型任务。
+- `scripts/evaluate_directory_outputs.py`：9份冻结真实答案离线分类回放，写出原答、解析、结构采用及树。不是修复模型测试或全文覆盖验收。
+- `scripts/probe_structure_repair.py`：独立结构修复prompt真实实验，复用TrainModelClient审计/票据、TokenBudget及DirectoryHistory，3例各提交一次，不注册主流程任务；首轮记录在reviews/structure_repair_real_20261116_01，0/3达到自动采用条件。
+- `scripts/run_reading_batch.py --stop-after`：批次可按已实现阶段停止，新记录用America/New_York；历史时间戳不改写。
+
+```bash
+PYTHONPATH=src python -m bid_outline run --input /path/to/reading \
+  --run /path/to/new-run --config /path/to/config --stop-after organized
+PYTHONPATH=src python -m bid_outline run \
+  --stage-input /path/to/source-run/stages/checkpoints/organized/a-HASH.json \
+  --run /path/to/new-experiment --config /path/to/config --stop-after merged
+```
+
+第二条显式把旧阶段产物作为新实验数据，保留未处理范围和not_evaluated语义标记。stage-input与input互斥，不用于resume。新业务prompt须先由用户确认；硬修复目前仅有审阅稿和离线输入预览，尚未注册任务或接入自动模型调用。
+
+下文是继承的0.16业务基础说明，涉及F01—F04、E04的部分是过渡实现，后续按阶段目标重构，不因已有代码而固定沿用。
 
 ## 1. 最短阅读路径
 
