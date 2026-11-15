@@ -30,7 +30,7 @@ def fixture(tmp_path, samples=2):
     config=tmp_path/'config.json'
     config.write_text(json.dumps({'provider':'train','base_url':'http://never-called','model':'fake'}))
     responses=tmp_path/'responses.json'
-    responses.write_text(json.dumps({'E01':['无'],'N01-A':['总体技术方案'],**{task:['总体技术方案'] for task in ('F01','F02','F03','F04')}}))
+    responses.write_text(json.dumps({'E01':['无'],'N01-A':['总体技术方案'],'G03':['1：保留']}))
     return SimpleNamespace(input_dir=incoming,output=tmp_path/'batch',config=config,
         samples=[f'S{n:02d}' for n in range(1,samples+1)],parallel_files=5,concurrency=4,
         max_total_in_flight=20,train_batch_size=2,http_timeout=600,task_timeout=3600,poll_timeout=7200,
@@ -53,8 +53,8 @@ def test_batch_real_cli_simulation_from_existing_reading_uses_frozen_source(tmp_
     args=fixture(tmp_path)
     assert asyncio.run(batch.run(args))==0
     state=json.loads((args.output/'batch.json').read_text())
-    assert state['simulation'] and state['final_directories']==2
-    assert all(x['has_final_directory'] and x['reading_hashes_unchanged'] for x in state['items'])
+    assert state['simulation'] and state['final_directories']==0 and state['normal_outputs']==2
+    assert all(x['has_normal_output'] and x['reading_hashes_unchanged'] for x in state['items'])
     for x in state['items']:
         command=x['command']
         assert command[command.index('--reader')+1]=='reading'

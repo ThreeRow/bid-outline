@@ -3,7 +3,7 @@ import asyncio
 from bid_outline.config import AppConfig
 from bid_outline.model.client import FakeModelClient, ModelClientError, ModelResponse
 from bid_outline.model.text_directory import parse
-from bid_outline.workflow import WorkflowRunner
+from bid_outline.workflow.collaborative_runner import CollaborativeRunner as WorkflowRunner
 from bid_outline.workflow.adaptive_text import AdaptiveText
 from bid_outline.workflow.directory_flow import DirectoryFlow
 

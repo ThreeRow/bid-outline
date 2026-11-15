@@ -23,7 +23,7 @@ FLOW_VERSION = 'collaborative-directory-7'
 class CollaborativeRunner(TextWorkflowRunner):
     async def call(self, task, material, parents, name):
         item = await super().call(task, material, parents, name)
-        if task in {'G01', 'G02', 'N01-A', 'N02-A', 'N02-B', 'N03', 'N04', 'N05',
+        if task in {'G01', 'G02', 'G06-B', 'G07-C', 'N01-A', 'N02-A', 'N02-B', 'N03', 'N04', 'N05',
                     'E03-A', 'E03-D', 'F01', 'F02', 'F03', 'F04'}:
             history = DirectoryHistory(self.repository, self.artifacts)
             decision = history.submit('reply:' + item['task_id'], item['task_id'], item['artifact_id'],

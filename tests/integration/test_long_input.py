@@ -7,7 +7,7 @@ import pytest
 from bid_outline.config import AppConfig
 from bid_outline.document.locate import LocatedRange
 from bid_outline.model.client import FakeModelClient
-from bid_outline.workflow import WorkflowRunner
+from bid_outline.workflow.collaborative_runner import CollaborativeRunner as WorkflowRunner
 from bid_outline.workflow.extraction import Extraction
 from test_collaborative_extraction import config, document
 

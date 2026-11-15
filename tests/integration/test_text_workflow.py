@@ -238,7 +238,7 @@ def test_cli_uses_text_flow_and_export_is_read_only(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(cli, 'read_document', lambda *args, **kwargs: doc)
     fixture = tmp_path / 'responses.json'
     fixture.write_text(json.dumps({'E01': ['A：投标文件格式'], 'N01-A': ['总体技术方案'],
-        'E03-A': ['总体技术方案'], **{task:['总体技术方案'] for task in ('F01','F02','F03','F04')}}))
+        'E03-A': ['总体技术方案'], 'G03': ['1：保留']}))
     run_dir = tmp_path / 'run'
     assert cli.main(['run', '--input', str(tmp_path / 'input'), '--run', str(run_dir),
                      '--fake-responses', str(fixture)]) == 0
@@ -246,7 +246,7 @@ def test_cli_uses_text_flow_and_export_is_read_only(tmp_path, monkeypatch, capsy
     assert cli.main(['export', '--run', str(run_dir)]) == 0
     capsys.readouterr()
     manifest, tasks, attempts = cli.read_state(run_dir)
-    assert manifest['flow_version'] == 'collaborative-directory-7'
-    assert {t['task_type'] for t in tasks} == {'E01', 'N01-A', 'F01','F02','F03','F04'}
-    assert len(attempts) == 6
+    assert manifest['flow_version'] == 'overall-directory-1'
+    assert {t['task_type'] for t in tasks} == {'E01', 'N01-A', 'G03'}
+    assert len(attempts) == 3
     assert '总体技术方案' in (run_dir / 'exports/backbone.md').read_text()

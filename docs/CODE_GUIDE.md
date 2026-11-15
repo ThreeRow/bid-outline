@@ -1,14 +1,20 @@
 # 代码导引：模块、文件与运行流转
 
-核对日期：2026-11-15；本工作区为基于0.16.0的0.19.0.dev0阶段开发版本，flow为collaborative-directory-7。新方向分阶段实施，尚未完成整链；旧框架生成与F01—F04仍保留作过渡，不代表已选定后续修订方案。真实语义质量尚未验收。
+核对日期：2026-11-16；本工作区为基于0.16.0的0.19.0.dev4，默认WorkflowRunner为OverallRunner，flow为overall-directory-1。已实现两阶段结构修复及阶段2—4；directory终点输出初步目录，尚未实现review、修订及末端评价维度添加。真实语义质量尚未验收。
 
 设计入口：[31号方向](31_整体生成与目录树维护设计方向.md)、[32号实施规划](32_整体生成与目录树维护实施规划.md)。Prompt审阅入口：[33号结构硬修复审阅稿](33_结构硬修复Prompt审阅稿.md)。
 
 ## 当前阶段开发入口
 
-新增整体流程入口`workflow/overall_runner.py::OverallRunner`：阶段2已实现framework/technical，G01形成B框架依据、G02融合A/B、G03范围判断；`scope_actions`完整验证轻量序号协议，再由程序原子应用。新流程不走旧DirectoryFlow的E04/F链。CLI在显式选择新阶段时使用OverallRunner，完整directory入口待阶段4切换。细分阶段、导入与树版本仍复用storage基础。当前最新实施事实见34号记录，旧段落中0.19.0.dev0状态按其历史阶段理解。
+整体流程入口`workflow/overall_runner.py::OverallRunner`：G01形成B框架依据、G02融合A/B、G03范围判断；`scope_actions`完整验证序号协议，再由程序原子应用。默认CLI已切换到整体流程，不走旧DirectoryFlow的E04/F链；旧CollaborativeRunner仅历史兼容及基础提取/修复方法复用。
 
 阶段3：`OverallRunner.analyze`以G04-B/G04-C分别详细分析，来源与完整分册保存在state.analyses及stages/analyzed；失败原文显式processing_failed，后续不得当分析成功消费。支持analyzed终点及导出analysis/B.md、C.md。
+
+阶段4：`OverallRunner.generate`以G06-B展开完整目录，随后G07-C补充；只分片incoming分析，每次保留完整current，以真实完整请求硬预算准入。`AdaptiveText.split(request_only=True)`支持将材料感知阈值与完整目录窗口分开。超预算时保留原树及未处理范围，不转到分章独立生成。stage4_completed表示本阶段执行得到初稿，不证明质量；directory_text仍为空，draft_text存放初稿。
+
+两阶段修复：`CollaborativeRunner.call`遇可恢复结构问题，依次R01分析与R02恢复；原答、分析、恢复、采用决定分别保存。没有分析结果或恢复失败不覆盖原树，同一逻辑更新恢复复用原任务。所有新prompt由专门subagent审阅，见34号记录。
+
+当前终点：candidates → organized → framework → technical → analyzed → expanded → draft → directory。`storage/stages.py`另保留LEGACY_STAGES供旧兼容runner使用；默认新流程不接旧evaluation/merged/supplemented终点。
 
 - `storage/stages.py::StageArchive`：内容寻址checkpoint、read_input只读校验依赖图、显式导入新run。源run必须终态；导入保留来源和所有问题，不称跨版本resume。
 - `storage/runtime_source.py::capture_source`：冻结本次可执行包及prompt文本、哈希；runner把source_identity加入恢复校验。参数、代码或prompt改变后新建run。
@@ -32,7 +38,7 @@ PYTHONPATH=src python -m bid_outline run \
 
 第二条显式把旧阶段产物作为新实验数据，保留未处理范围和not_evaluated语义标记。stage-input与input互斥，不用于resume。新业务prompt须先由用户确认；硬修复目前仅有审阅稿和离线输入预览，尚未注册任务或接入自动模型调用。
 
-下文是继承的0.16业务基础说明，涉及F01—F04、E04的部分是过渡实现，后续按阶段目标重构，不因已有代码而固定沿用。
+下文是继承的0.16历史基础说明。涉及旧CollaborativeRunner.run、F01—F04、E04的部分不再是默认整体流程；其提取、材料包装、provider及存储能力仍被复用。定位新业务时优先使用上面的OverallRunner入口。
 
 ## 1. 最短阅读路径
 

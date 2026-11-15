@@ -177,7 +177,7 @@ def test_feedback_and_source_are_data_after_complete_instructions():
 
 def test_implicit_table_context_is_not_a_common_leader(tmp_path):
     from bid_outline.domain import Chunk, Document, DocumentElement, SourceRef
-    from bid_outline.workflow import WorkflowRunner
+    from bid_outline.workflow.collaborative_runner import CollaborativeRunner as WorkflowRunner
     from bid_outline.model.client import FakeModelClient
     doc = Document(document_id='doc', source_hash='hash', reader_name='fixture', elements=[
         DocumentElement(element_id='e0',kind='paragraph',order=0,text='★响应时间≤2秒。',

@@ -4,7 +4,7 @@ import asyncio
 import pytest
 
 from bid_outline.model.client import FakeModelClient, ModelClientError, ModelResponse
-from bid_outline.workflow import WorkflowRunner
+from bid_outline.workflow.collaborative_runner import CollaborativeRunner as WorkflowRunner
 from test_collaborative_extraction import config, document
 
 

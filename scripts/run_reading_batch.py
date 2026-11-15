@@ -52,6 +52,10 @@ def configured(args):
     if args.parallel_files*args.concurrency>args.max_total_in_flight:
         raise ValueError('file concurrency multiplied by request concurrency exceeds total limit')
     data=base.model_dump(mode='json')
+    for key in ('context_tokens', 'service_context_tokens', 'long_input_threshold_tokens', 'split_target_tokens'):
+        value=getattr(args,key,None)
+        if value is not None:
+            data[key]=value
     data.update(max_in_flight=args.concurrency,workers=max(base.workers,args.concurrency),
         queue_capacity=max(base.queue_capacity,args.concurrency*4),
         train_batch_size=args.train_batch_size,
@@ -88,7 +92,8 @@ def inputs(args):
                 if (reading/name).is_file()}
         rows.append({'sample':sid,'reading':str(reading),'source_docx':names.get(sid,{}).get('input'),
             'reading_status':manifest['status'],'reading_validation_status':validation['status'],
-            'reading_hashes':hashes,'status':'pending','has_final_directory':False,'has_draft':False})
+            'reading_hashes':hashes,'status':'pending','has_final_directory':False,'has_draft':False,
+            'has_normal_output':False})
     return rows
 
 
@@ -131,6 +136,7 @@ async def run(args):
         manifest['elapsed_seconds']=round(time.monotonic()-start,3)
         manifest['counts']=dict(Counter(x['status'] for x in items))
         manifest['final_directories']=sum(x['has_final_directory'] for x in items)
+        manifest['normal_outputs']=sum(x.get('has_normal_output',False) for x in items)
         manifest['current_in_flight_snapshot']=sum(x.get('runtime',{}).get('in_flight',0)
             for x in items if x['status']=='running')
         save(output/'batch.json',manifest)
@@ -171,10 +177,13 @@ async def run(args):
                 result=read_optional(folder/'generation/exports/provenance.json')
                 item.update(has_final_directory=bool(result.get('directory_text')),
                     has_draft=bool(result.get('draft_text')),directory_state=result.get('directory_state'),
+                    has_normal_output=bool(result.get('stage4_completed') and result.get('draft_text')),
                     unprocessed_count=len(result.get('unprocessed_ranges',[])))
                 item['status']='failed' if item['exit_code'] not in (0,2) else result.get('status','missing_result')
                 if result.get('directory_text'):
                     write_atomic(output/'directories'/f"{item['sample']}.md",result['directory_text'])
+                elif item['has_normal_output']:
+                    write_atomic(output/'directories'/f"{item['sample']}.md",result['draft_text'])
                 if result.get('draft_text') and not result.get('directory_text'):
                     write_atomic(output/'drafts'/f"{item['sample']}.md",result['draft_text'])
                 item['reading_hashes_unchanged']=all(digest(Path(item['reading'])/name)==sha
@@ -195,7 +204,8 @@ async def run(args):
                 active.pop(item['sample'],None)
                 item.update(finished_at=stamp(),elapsed_seconds=round(time.monotonic()-before,3))
                 publish()
-                print(item['sample'],item['status'],'final_directory=',item['has_final_directory'],flush=True)
+                print(item['sample'],item['status'],'normal_output=',item.get('has_normal_output',False),
+                      'final_directory=',item['has_final_directory'],flush=True)
 
     async def heartbeat():
         while True:
@@ -254,6 +264,10 @@ def main():
     parser.add_argument('--poll-timeout',type=positive,default=7200)
     parser.add_argument('--fake-responses',type=Path,help='Explicit offline integration check; no service calls')
     parser.add_argument('--stop-after',choices=STAGES,default='directory')
+    parser.add_argument('--context-tokens',type=positive)
+    parser.add_argument('--service-context-tokens',type=positive)
+    parser.add_argument('--long-input-threshold-tokens',type=positive)
+    parser.add_argument('--split-target-tokens',type=positive)
     args=parser.parse_args()
     if len(set(args.samples))!=len(args.samples) or any(not __import__('re').fullmatch(r'S\d{2}',x) for x in args.samples):
         parser.error('samples must be unique S01-style identifiers')

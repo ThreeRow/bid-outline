@@ -43,7 +43,7 @@ def scope_actions(text, count):
 
 
 class OverallRunner(CollaborativeRunner):
-    last_implemented = 'analyzed'
+    last_implemented = 'directory'
 
     def refs(self, data):
         if isinstance(data, dict):
@@ -74,7 +74,7 @@ class OverallRunner(CollaborativeRunner):
         bases = [('A格式编制目录', x) for x in organized['A']]
         for group in await self.extraction.parallel(expand, organized['B']):
             bases.extend(('B评审框架', x) for x in group
-                         if not x.get('no_content') and not x.get('processing_failed'))
+                         if not x.get('no_content') and not x.get('processing_failed') and not x.get('blocked'))
         current = None
         for kind, item in bases:
             if current is None:
@@ -144,6 +144,90 @@ class OverallRunner(CollaborativeRunner):
             items = self.state['analyses'][category]
             write_atomic(self.run_dir / f'stages/analyzed/{category}.md', '\n\n'.join(x['text'] for x in items))
             write_atomic(self.run_dir / f'stages/analyzed/{category}.json', json.dumps(items, ensure_ascii=False, indent=2) + '\n')
+
+    async def generate(self, category):
+        if 'generation_errors_start' not in self.state:
+            self.state['generation_errors_start'] = len(self.unprocessed)
+        task = 'G06-B' if category == 'B' else 'G07-C'
+        current = self.state['technical'] if category == 'B' else self.state['expanded']
+        if category == 'B' and current is None and self.state['analyses']['B']:
+            self.unprocessed.append({'task_type': task, 'scope': '缺少技术框架',
+                'parents': self.refs(self.state['analyses']['B']),
+                'error': 'B展开缺少已确定框架；保留分析材料，不假设框架存在'})
+            self.state['expanded'] = None
+            return
+        if category == 'B' and current and not current['text'].strip():
+            self.unprocessed.append({'task_type': task, 'scope': '技术框架为空',
+                'parents': self.refs(current), 'error': '范围清理后无技术节点；保留材料，不重新生成被剔除内容'})
+            self.state['expanded'] = current
+            return
+        if category == 'C' and self.state['technical'] and not self.state['technical']['text'].strip():
+            self.state['draft'] = current
+            return
+        for item in self.state['analyses'][category]:
+            if item.get('processing_failed') or item.get('blocked'):
+                continue
+            def material(text):
+                heading = '完整当前目录：\n' + current['text'] if current else '当前尚无目录。'
+                return TextMaterial(heading + '\n\n本次' + ('评审要求分析' if category == 'B' else '技术响应分析') + '：\n' + text,
+                    '来源章节：\n' + item['source_heading'] if item.get('source_heading') else '')
+            # Incoming analysis alone has a reading threshold. The accumulated
+            # complete directory stays in every request and is checked against
+            # the actual hard window, not split into independently generated chapters.
+            pieces = self.adaptive.split(task, item, material, body_limit=self.config.long_input_threshold_tokens,
+                context='完整目录与分析材料共同预算', request_only=True)
+            for piece in pieces:
+                if piece.get('blocked'):
+                    continue
+                inputs = material(piece['text'])
+                if not self.fits(task, inputs):
+                    # Earlier pieces may have expanded the directory after the
+                    # initial plan. Replan only this incoming piece with the new
+                    # complete directory; never truncate current content.
+                    pending = self.adaptive.split(task, piece, material,
+                        body_limit=self.config.split_target_tokens, request_only=True,
+                        context='累计目录增长后的完整请求预算')
+                else:
+                    pending = [piece]
+                for part in pending:
+                    if part.get('blocked'):
+                        continue
+                    result = await self.attempt(task, material(part['text']), self.refs([current, part]),
+                                                'B完整目录展开' if category == 'B' else 'C完整目录补充')
+                    record = {'category': category, 'input_artifact_id': part['artifact_id'],
+                        'before_version': current.get('directory_version_artifact_id') if current else None,
+                        'output_artifact_id': result['artifact_id'] if result else None, 'status': 'failed'}
+                    if result and not result.get('no_content'):
+                        try:
+                            current = self.adopt(result, 'expanded' if category == 'B' else 'draft')
+                            record.update(status='processed', after_version=current['directory_version_artifact_id'])
+                        except TaskExecutionError as exc:
+                            self.unprocessed.append({'task_type': task, 'scope': '完整目录更新',
+                                'parents': self.refs([current, part, result]), 'error': str(exc)})
+                    elif result:
+                        self.unprocessed.append({'task_type': task, 'scope': '完整目录更新',
+                            'parents': self.refs([current, part, result]), 'error': '非空输入回复无；保留上版与未处理材料'})
+                    self.state.setdefault('material_consumption', []).append(record)
+        key = 'expanded' if category == 'B' else 'draft'
+        self.state[key] = current
+        if current:
+            write_atomic(self.run_dir / f'stages/{key}/directory.txt', current['text'])
+
+    async def expanded(self):
+        await self.generate('B')
+
+    async def draft(self):
+        await self.generate('C')
+
+    async def directory(self):
+        # This is the stage4 initial draft, before review/revision/dimensions.
+        # Export from the stored tree, and do not label it as a final directory.
+        current = self.state['draft']
+        if current and current.get('directory_version_artifact_id'):
+            text = self.history.render_version(current['directory_version_artifact_id'])
+            write_atomic(self.run_dir / 'stages/initial_directory.txt', text)
+            write_atomic(self.run_dir / 'stages/initial_directory_numbered.txt',
+                         self.history.render_version(current['directory_version_artifact_id'], numbered=True))
 
     async def run(self, document=None, *, resume=False, stage_input=None):
         if self.config.stop_after not in OVERALL_STAGES:
@@ -237,7 +321,8 @@ class OverallRunner(CollaborativeRunner):
                     self.state['organized'][category] = items
                     write_atomic(self.run_dir / f'stages/organized/{category}.md', '\n\n'.join(x['text'] for x in items))
             methods = {'organized': organized_stage, 'framework': self.framework, 'technical': self.technical,
-                       'analyzed': self.analyze}
+                       'analyzed': self.analyze, 'expanded': self.expanded, 'draft': self.draft,
+                       'directory': self.directory}
             for index, stage in enumerate(OVERALL_STAGES[:target + 1]):
                 if index <= start:
                     continue
@@ -253,9 +338,17 @@ class OverallRunner(CollaborativeRunner):
                     provenance=self.manifest, parents=dependencies))
             current = next((self.state.get(k) for k in ('draft', 'expanded', 'technical', 'framework') if self.state.get(k)), None)
             status = 'incomplete' if self.unprocessed else 'completed_with_issues' if self.issues else 'completed'
+            analysis_failed = any(x.get('processing_failed') or x.get('blocked')
+                for values in self.state['analyses'].values() for x in values)
+            stage4_completed = bool(target >= OVERALL_STAGES.index('draft') and self.state.get('draft')
+                and self.state['draft']['text'].strip() and not analysis_failed
+                and not any(str(x.get('task_type', '')).startswith(('G', 'R')) for x in self.unprocessed)
+                and len(self.unprocessed) == self.state.get('generation_errors_start', len(self.unprocessed)))
             result = {'flow_version': FLOW_VERSION, 'status': status, 'stop_after': self.config.stop_after,
+                'stage4_completed': stage4_completed,
                 'semantic_quality': 'not_evaluated', 'directory_text': '', 'draft_text': current['text'] if current else '',
-                'directory_state': 'stage_draft', 'directory_version_artifact_id': self.history.head('main'),
+                'directory_state': 'initial_draft' if stage4_completed else 'stage_draft',
+                'directory_version_artifact_id': current.get('directory_version_artifact_id') if current else None,
                 'organized': {c: '\n\n'.join(x['text'] for x in xs) for c, xs in self.state['organized'].items()},
                 'state': self.state, 'issues': self.issues, 'unprocessed_ranges': self.unprocessed,
                 'stages': self.stages, 'checkpoints': checkpoints, 'tree_decisions': self.tree_decisions,

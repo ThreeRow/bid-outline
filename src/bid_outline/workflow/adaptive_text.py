@@ -14,13 +14,13 @@ class AdaptiveText:
         aid = self.runner.artifacts.put('text_fragment', {'text': text, **metadata}, parents=parents)
         return {'text': text, 'artifact_id': aid, **metadata}
 
-    def split(self, task, item, wrap=lambda text: text, *, directory=False, context='', body_limit=None):
+    def split(self, task, item, wrap=lambda text: text, *, directory=False, context='', body_limit=None, request_only=False):
         """Lossless source slicing. Context never becomes owned output text."""
         text = item['text']
         def fits(body):
             value = wrap(body)
             return ((body_limit is None or self.runner.executor.budget.text_tokens(body) <= body_limit)
-                    and self.runner.perception_fits(task, value))
+                    and (self.runner.fits(task, value) if request_only else self.runner.perception_fits(task, value)))
         if fits(text):
             return [item]
         # Prefer subtree boundaries without re-rendering or dropping source lines.

@@ -9,7 +9,7 @@ from bid_outline.document.anchors import fields, match_anchors
 from bid_outline.document.source_index import SourceIndex
 from bid_outline.export import export_result
 from bid_outline.model.client import FakeModelClient
-from bid_outline.workflow import WorkflowRunner
+from bid_outline.workflow.collaborative_runner import CollaborativeRunner as WorkflowRunner
 
 
 def document(items):

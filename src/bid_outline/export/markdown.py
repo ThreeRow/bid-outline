@@ -23,6 +23,8 @@ def export_result(result: dict, output: Path) -> dict[str, str]:
     if result.get('flow_version') in ('overall-directory-1', 'text-directory-1', 'collaborative-directory-1', 'collaborative-directory-2', 'collaborative-directory-3', 'collaborative-directory-4', 'collaborative-directory-5', 'collaborative-directory-6', 'collaborative-directory-7'):
         text = result.get('directory_text') or result.get('draft_text') or '尚无可用目录草稿。'
         label = '最终目录文本（未作语义验收）' if result.get('directory_text') else '未完成的目录草稿'
+        if result.get('directory_state') == 'initial_draft':
+            label = '阶段4初步目录（尚未review、修订及末端评价维度添加）'
         issues = result.get('issues', []) + result.get('unprocessed_ranges', [])
         files = {
             'backbone.md': f"# 技术标目录\n\n运行状态：{result['status']}\n\n{label}\n\n{text}\n",

@@ -8,7 +8,7 @@ from bid_outline.config import AppConfig
 from bid_outline.domain import Document, DocumentElement, SourceRef
 from bid_outline.model.client import FakeModelClient
 from bid_outline.storage.stages import StageArchive
-from bid_outline.workflow import WorkflowRunner
+from bid_outline.workflow.collaborative_runner import CollaborativeRunner as WorkflowRunner
 
 
 def document():
