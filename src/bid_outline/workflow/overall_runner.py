@@ -43,7 +43,7 @@ def scope_actions(text, count):
 
 
 class OverallRunner(CollaborativeRunner):
-    last_implemented = 'technical'
+    last_implemented = 'analyzed'
 
     def refs(self, data):
         if isinstance(data, dict):
@@ -126,6 +126,24 @@ class OverallRunner(CollaborativeRunner):
         self.state['technical'] = self.adopt(item, 'technical', allow_flat=True, allow_empty=True, renames=renames)
         self.state['scope_actions'] = actions
         self.state['removed_root_titles'] = removed
+
+    async def analyze(self):
+        jobs = [(category, item) for category in 'BC' for item in self.state['organized'][category]]
+        async def process(job):
+            category, item = job
+            context = '来源章节：\n' + item['source_heading'] if item.get('source_heading') else ''
+            pieces = await self.adaptive.transform('G04-' + category, [item],
+                '详细分析' + ('技术评审要求' if category == 'B' else '技术响应要求'), context=context)
+            # Failed pieces remain in the analysis archive with their source
+            # identities; downstream generation must not mislabel them as an
+            # accepted analysis or silently omit the unprocessed range.
+            return category, pieces
+        for category, pieces in await self.extraction.parallel(process, jobs):
+            self.state['analyses'][category].extend(pieces)
+        for category in 'BC':
+            items = self.state['analyses'][category]
+            write_atomic(self.run_dir / f'stages/analyzed/{category}.md', '\n\n'.join(x['text'] for x in items))
+            write_atomic(self.run_dir / f'stages/analyzed/{category}.json', json.dumps(items, ensure_ascii=False, indent=2) + '\n')
 
     async def run(self, document=None, *, resume=False, stage_input=None):
         if self.config.stop_after not in OVERALL_STAGES:
@@ -218,7 +236,8 @@ class OverallRunner(CollaborativeRunner):
                 for category, items in await self.extraction.parallel(merge, 'ABC'):
                     self.state['organized'][category] = items
                     write_atomic(self.run_dir / f'stages/organized/{category}.md', '\n\n'.join(x['text'] for x in items))
-            methods = {'organized': organized_stage, 'framework': self.framework, 'technical': self.technical}
+            methods = {'organized': organized_stage, 'framework': self.framework, 'technical': self.technical,
+                       'analyzed': self.analyze}
             for index, stage in enumerate(OVERALL_STAGES[:target + 1]):
                 if index <= start:
                     continue

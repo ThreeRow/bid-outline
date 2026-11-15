@@ -26,6 +26,8 @@ RESPONSES = {
     'G01': ['实施方案'],
     'G02': ['商务技术部分\n  总体方案\n  实施方案\n资格证明\n  营业执照\n报价表\n  分项报价'],
     'G03': ['1：改名：技术部分\n2：剔除\n3：剔除'],
+    'G04-B': ['实施方案：部署、联调分别展开；完整性评价实施方案。'],
+    'G04-C': ['培训安排必须提供；响应时间不超过2小时，适用于本项目。'],
 }
 
 
@@ -82,3 +84,31 @@ def test_framework_resume_and_import_do_not_repeat_models_or_reassign_existing_i
 def test_action_parser_cannot_accept_unprovided_ids():
     with pytest.raises(ValueError):
         scope_actions('NODE01：保留', 1)
+
+
+def test_detailed_analyses_remain_separate_and_keep_actual_source_material(tmp_path):
+    result, client = asyncio.run(execute(tmp_path, 'analyzed'))
+    assert result['status'] == 'completed'
+    analyses = result['state']['analyses']
+    assert '完整性评价实施方案' in analyses['B'][0]['text']
+    assert '不超过2小时' in analyses['C'][0]['text']
+    calls = {r['_task_type']: r['messages'][-1]['content'] for r in client.requests}
+    assert '部署和联调' in calls['G04-B'] and '完整性评价' in calls['G04-B']
+    assert '必须提供培训安排，响应时间不超过2小时' in calls['G04-C']
+    assert '营业执照' not in calls['G04-B'] and '分项报价' not in calls['G04-C']
+    assert (tmp_path / 'stages/analyzed/B.md').is_file()
+    assert (tmp_path / 'stages/analyzed/C.json').is_file()
+    assert result['directory_version_artifact_id'] == result['state']['technical']['directory_version_artifact_id']
+
+
+def test_analysis_failure_retains_source_and_import_continues_without_redoing_framework(tmp_path):
+    async def run():
+        first, _ = await execute(tmp_path / 'source', 'technical')
+        result, client = await execute(tmp_path / 'target', 'analyzed',
+            stage_input=first['checkpoints'][-1]['path'], replies={**RESPONSES, 'G04-C': ['无']})
+        assert {q['_task_type'] for q in client.requests} == {'G04-B', 'G04-C'}
+        assert result['status'] == 'incomplete'
+        failed = result['state']['analyses']['C'][0]
+        assert failed['processing_failed'] and '不超过2小时' in failed['text']
+        assert not result['state']['analyses']['B'][0].get('processing_failed')
+    asyncio.run(run())

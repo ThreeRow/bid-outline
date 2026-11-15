@@ -8,6 +8,8 @@
 
 新增整体流程入口`workflow/overall_runner.py::OverallRunner`：阶段2已实现framework/technical，G01形成B框架依据、G02融合A/B、G03范围判断；`scope_actions`完整验证轻量序号协议，再由程序原子应用。新流程不走旧DirectoryFlow的E04/F链。CLI在显式选择新阶段时使用OverallRunner，完整directory入口待阶段4切换。细分阶段、导入与树版本仍复用storage基础。当前最新实施事实见34号记录，旧段落中0.19.0.dev0状态按其历史阶段理解。
 
+阶段3：`OverallRunner.analyze`以G04-B/G04-C分别详细分析，来源与完整分册保存在state.analyses及stages/analyzed；失败原文显式processing_failed，后续不得当分析成功消费。支持analyzed终点及导出analysis/B.md、C.md。
+
 - `storage/stages.py::StageArchive`：内容寻址checkpoint、read_input只读校验依赖图、显式导入新run。源run必须终态；导入保留来源和所有问题，不称跨版本resume。
 - `storage/runtime_source.py::capture_source`：冻结本次可执行包及prompt文本、哈希；runner把source_identity加入恢复校验。参数、代码或prompt改变后新建run。
 - `CollaborativeRunner.run`：新增evaluation（B展开）、merged（AB融合）、supplemented（C补充）检查终点；每阶段保存checkpoint。这里只开放已实现的阶段，不提前暴露未实现的review等终点。
