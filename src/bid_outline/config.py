@@ -31,8 +31,8 @@ class AppConfig(BaseModel):
     max_run_calls: int = Field(2000, gt=0)
     chunk_chars: int = Field(5000, gt=0)
     text_batch_tokens: int = Field(3000, gt=0)
-    long_input_threshold_tokens: int = Field(9000, gt=0)
-    split_target_tokens: int = Field(4000, gt=0)
+    long_input_threshold_tokens: int = Field(5000, gt=0)
+    split_target_tokens: int = Field(2500, gt=0)
     extraction_mode: Literal['direct', 'anchors'] = 'direct'
     directory_assistance: bool = True
     local_context_chars: int = Field(1200, gt=0)

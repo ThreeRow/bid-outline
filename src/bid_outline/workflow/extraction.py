@@ -9,7 +9,6 @@ from bid_outline.document.source_index import SourceIndex
 from bid_outline.document.section_blocks import SectionBlocks
 from bid_outline.export.markdown import write_atomic
 from bid_outline.model.text_tasks import TextMaterial, with_feedback, CATEGORY_CONTENT
-from bid_outline.model.packing import pack_items
 from .common import identity, bounded_map
 
 
@@ -209,47 +208,5 @@ class Extraction:
             return None
 
     async def summarize(self, category, items, *, force=False):
-        items = [item for item in items if not item.get('no_content')]
-        if not items:
-            return []
-        if len(items) == 1 and not force and not items[0].get('requires_consolidation'):
-            return items
-        task = 'E03-' + category
-        def material(group):
-            return '\n\n'.join(('来源区域：' + x['source_heading'] + '\n' if x.get('source_heading') else '')
-                                 + x['text'] for x in group)
-
-        def fits(group):
-            body = material(group)
-            return self.runner.perception_fits(task, body)
-
-        current = items
-        for level in range(self.config.summary_levels):
-            groups = pack_items(current, fits)
-
-            async def process(pair):
-                n, group = pair
-                if not fits(group):
-                    self.note(task, category, '完整整理记录超过感知阈值或请求预算；保留完整分册')
-                    return group, False
-                result = await self.runner.attempt(task, material(group),
-                    [x['artifact_id'] for x in group], f'{category}汇总:{level}:{n}')
-                if result is None:
-                    return group, False
-                if result.get('no_content'):
-                    return [], True
-                return [{**result, 'consolidated': True}], True
-
-            processed = await self.parallel(process, enumerate(groups))
-            outputs = [item for group, _ in processed for item in group]
-            if not all(success for _, success in processed):
-                # Do not silently bypass or repeatedly re-summarize failed volumes.
-                return outputs
-            if not outputs or len(groups) == 1:
-                return outputs
-            if len(outputs) >= len(current) and sum(len(x['text']) for x in outputs) >= sum(len(x['text']) for x in current):
-                self.note(task, category, '汇总不能继续安全归并；保留完整分册')
-                return outputs
-            current = outputs
-        self.note(task, category, '达到汇总层数上限；保留完整分册')
-        return current
+        from .adaptive_text import AdaptiveText
+        return await AdaptiveText(self.runner).consolidate(category, items, force=force)

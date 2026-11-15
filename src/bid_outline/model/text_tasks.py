@@ -9,6 +9,8 @@ TASKS = {
     'E03-A': ('格式目录草稿合并', '02_summary'),
     'E03-B': ('评审内容汇总整理', '02_summary'),
     'E03-C': ('技术约束汇总整理', '02_summary'),
+    'E03-D': ('目录片段接续整合', '02_summary'),
+    'E04': ('目录子树归属', '03_routing'),
     'N01-A': ('识别格式并生成目录', '01_organization'),
     'N01-B': ('整理技术评审内容', '01_organization'),
     'N01-C': ('整理技术要求与响应项', '01_organization'),
@@ -17,8 +19,12 @@ TASKS = {
     'N03': ('融合目录', '03_merge'),
     'N04': ('补充目录', '04_supplement'),
     'N05': ('润色输出', '05_final'),
+    'F01': ('目录范围清理', '05_scope'),
+    'F02': ('响应表达整理', '06_response'),
+    'F03': ('目录结构整理', '07_structure'),
+    'F04': ('标题与格式整理', '08_final'),
 }
-VERSION = 'separated-material-provider-2'
+VERSION = 'staged-refinement-1'
 
 CATEGORY_CONTENT = {
     'A': '投标文件技术部分的格式、组成、栏目和编制要求',

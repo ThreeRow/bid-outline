@@ -21,7 +21,7 @@
   "thinking_by_task": {},
   "max_task_calls": 8,
   "max_run_calls": 2000,
-  "long_input_threshold_tokens": 9000,
-  "split_target_tokens": 4000,
+  "long_input_threshold_tokens": 5000,
+  "split_target_tokens": 2500,
   "temperature": 0
 }

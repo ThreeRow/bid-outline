@@ -20,7 +20,7 @@ def write_atomic(path: Path, content: str) -> None:
 
 def export_result(result: dict, output: Path) -> dict[str, str]:
     output = Path(output)
-    if result.get('flow_version') in ('text-directory-1', 'collaborative-directory-1', 'collaborative-directory-2', 'collaborative-directory-3', 'collaborative-directory-4', 'collaborative-directory-5'):
+    if result.get('flow_version') in ('text-directory-1', 'collaborative-directory-1', 'collaborative-directory-2', 'collaborative-directory-3', 'collaborative-directory-4', 'collaborative-directory-5', 'collaborative-directory-6'):
         text = result.get('directory_text') or result.get('draft_text') or '尚无可用目录草稿。'
         label = '最终目录文本（未作语义验收）' if result.get('directory_text') else '未完成的目录草稿'
         issues = result.get('issues', []) + result.get('unprocessed_ranges', [])
@@ -35,6 +35,10 @@ def export_result(result: dict, output: Path) -> dict[str, str]:
             files.pop('backbone.md')
         if result.get('organized'):
             files.update({f'{category}.md': text for category, text in result['organized'].items()})
+        for layer in result.get('refinements', []):
+            files['refinement/' + layer['task_type'] + '.md'] = layer['text']
+        if 'c_consumption' in result:
+            files['c_consumption.json'] = json.dumps(result['c_consumption'], ensure_ascii=False, indent=2) + '\n'
         for name, content in files.items():
             write_atomic(output / name, content)
         return {name: str((output / name).resolve()) for name in files}

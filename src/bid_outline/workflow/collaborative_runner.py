@@ -11,8 +11,9 @@ from bid_outline.model.text_tasks import TASKS, TextMaterial
 from .common import identity, now
 from .extraction import Extraction
 from .text_runner import TextWorkflowRunner
+from .directory_flow import DirectoryFlow
 
-FLOW_VERSION = 'collaborative-directory-5'
+FLOW_VERSION = 'collaborative-directory-6'
 
 
 class CollaborativeRunner(TextWorkflowRunner):
@@ -61,13 +62,15 @@ class CollaborativeRunner(TextWorkflowRunner):
             'flow_version': FLOW_VERSION, 'code_version': __version__, 'rules_version': RULES_VERSION,
             'config_snapshot': self.config.model_dump(mode='json'), 'prompt_identity': prompts,
             'document_artifact_id': source_id, 'stage': 'location', 'status': 'running',
-            'started_at': previous['started_at'] if previous else now(), 'prompt_status': 'user_reviewed_draft',
+            'started_at': previous['started_at'] if previous else now(), 'prompt_status': 'provisional_awaiting_user_design',
             'reader_name': document.reader_name, 'reader_version': document.reader_version,
             'input_hashes': [document.source_hash], 'semantic_quality': 'not_evaluated'}
         self.save_manifest()
         self.extraction = Extraction(self, document, source_id)
         organized = {c: [] for c in 'ABC'}
         current = final = None
+        directory_flow = DirectoryFlow(self)
+        directory_items = []
         try:
             for diagnostic in document.diagnostics:
                 self.issues.append({'kind': 'reader_diagnostic', 'detail': diagnostic})
@@ -91,52 +94,35 @@ class CollaborativeRunner(TextWorkflowRunner):
                     text = '\n\n'.join(x['text'] for x in items)
                     write_atomic(self.run_dir / f'stages/organized/{category}.md', text)
             if self.config.stop_after == 'directory':
+                generation_errors_start = len(self.unprocessed)
                 drafts = []
                 # A already is a directory; only B needs expansion after organization.
                 drafts.extend(('A', item) for item in organized['A'])
                 async def expand_evaluation(item):
-                    return await self.attempt('N02-B', item['text'], [item['artifact_id']], '根据评审要求展开目录')
-                # Independent volumes share the executor's request limit. Results
-                # retain source order even when the requests finish out of order.
-                for result in await self.extraction.parallel(expand_evaluation, organized['B']):
-                    if result and not result.get('no_content'):
-                        drafts.append(('B', result))
-                current_kind = None
+                    expanded = await directory_flow.adaptive.transform('N02-B', [item], '根据评审要求展开目录')
+                    # Generated pieces belong to one evaluation volume; use the
+                    # directory-specific integration task, never ABC extraction.
+                    return await directory_flow.adaptive.consolidate('D', expanded, force=True) if len(expanded) > 1 else expanded
+                for results in await self.extraction.parallel(expand_evaluation, organized['B']):
+                    drafts.extend(('B', result) for result in results if not result.get('no_content')
+                                  and not result.get('processing_failed'))
                 for category, draft in drafts:
-                    if current is None:
-                        current = draft
-                        current_kind = '根据格式编制要求形成的目录' if category == 'A' else '根据技术评审要求展开的目录'
-                    else:
-                        added_kind = '根据格式编制要求形成的目录' if category == 'A' else '根据技术评审要求展开的目录'
-                        result = await self.attempt('N03', current_kind + '：\n' + current['text'] +
-                            '\n\n' + added_kind + '：\n' + draft['text'], [current['artifact_id'], draft['artifact_id']], '融合目录')
-                        if result and not result.get('no_content'):
-                            current = result
-                            current_kind = '已融合的累计目录草稿'
-                        elif result:
-                            self.unprocessed.append({'task_type': 'N03', 'scope': '融合目录',
-                                'error': '已有非空草稿但融合回复无；保留原草稿及未合入内容',
-                                'parents': [current['artifact_id'], draft['artifact_id']]})
+                    directory_items = await directory_flow.update('N03', directory_items, draft)
                 for item in organized['C']:
-                    prefix = '当前目录：\n' + current['text'] if current else '当前尚无目录草稿'
-                    result = await self.attempt('N04', prefix+'\n\n技术要求和响应事项：\n'+item['text'],
-                        ([current['artifact_id']] if current else [])+[item['artifact_id']], 'C补充')
-                    if result and not result.get('no_content'):
-                        current = result
-                    elif result and current:
-                        self.unprocessed.append({'task_type': 'N04', 'scope': '根据技术要求补充目录',
-                            'error': '已有目录但补充回复无；保留原草稿及未处理要求',
-                            'parents': [current['artifact_id'], item['artifact_id']]})
-                if current:
-                    final = await self.attempt('N05', current['text'], [current['artifact_id']], '最终目录')
-                    if final and final.get('no_content'):
-                        self.unprocessed.append({'task_type': 'N05', 'scope': '最终目录',
-                            'error': '已有目录草稿但最终回复无；保留草稿', 'parents': [current['artifact_id']]})
-                        final = None
+                    directory_items = await directory_flow.update('N04', directory_items, item)
+                if directory_items:
+                    directory_items, final = await directory_flow.refine(directory_items)
+                    current = directory_flow.adaptive.save(directory_flow.joined(directory_items),
+                        [x['artifact_id'] for x in directory_items]) if directory_items else None
+                    if final:
+                        if len(self.unprocessed) > generation_errors_start:
+                            final = None
                     if final:
                         write_atomic(self.run_dir/'stages/final.md', final['text'])
                 else:
                     self.issues.append({'kind': 'no_directory_draft', 'detail': '无可用草稿，不编造目录'})
+                write_atomic(self.run_dir/'stages/c_consumption.json', json.dumps(directory_flow.consumption,
+                    ensure_ascii=False, indent=2))
             if not ranges:
                 self.issues.append({'kind': 'no_selected_ranges', 'detail': '无已选完整范围，不代表全文没有要求'})
             status = 'incomplete' if self.unprocessed else 'completed_with_issues' if self.issues else 'completed'
@@ -144,13 +130,17 @@ class CollaborativeRunner(TextWorkflowRunner):
                 'semantic_quality': 'not_evaluated', 'prompt_status': self.manifest['prompt_status'],
                 'directory_text': final['text'] if final else '', 'draft_text': current['text'] if current else '',
                 'directory_state': 'final_text' if final else 'draft',
+                'final_artifact_id': final['artifact_id'] if final else None,
+                'draft_artifact_id': current['artifact_id'] if current else None,
+                'refinements': directory_flow.refinements, 'c_consumption': directory_flow.consumption,
                 'organized': {c: '\n\n'.join(x['text'] for x in items) for c, items in organized.items()},
                 'organized_artifacts': {c: [x['artifact_id'] for x in items] for c, items in organized.items()},
                 'located_ranges': self.extraction.selected, 'stages': self.stages, 'issues': self.issues,
                 'unprocessed_ranges': self.unprocessed,
                 'completion_scope': '位置限定候选及文本整理；未作全文漏提或目录语义验收'}
             result_id = self.artifacts.put('run_result', result, parents=[source_id, selection_id] +
-                [x['artifact_id'] for x in self.stages] + [a for items in organized.values() for a in [x['artifact_id'] for x in items]])
+                [x['artifact_id'] for x in self.stages] + [a for items in organized.values() for a in [x['artifact_id'] for x in items]] +
+                ([current['artifact_id']] if current else []) + ([final['artifact_id']] if final else []))
             self.manifest.update(status=status, stage='finished', finished_at=now(), result_artifact_id=result_id,
                 unprocessed_ranges=self.unprocessed, issue_count=len(self.issues), model_stats=self.executor.stats)
             self.save_manifest()

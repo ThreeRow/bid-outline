@@ -1,6 +1,6 @@
 # 代码导引：模块、文件与运行流转
 
-核对日期：2026-11-10；当前版本0.15.2。默认工作流按完整章节块取正文。环境与约定见[PROJECT_CONTEXT](../PROJECT_CONTEXT.md)，设计与历史变更见[25号计划](25_规则与模型协同提取实现计划.md)。当前改变了选区职责，真实模型质量尚未验收。
+核对日期：2026-11-12；当前版本0.16.0。默认工作流按完整章节块取正文。环境与约定见[PROJECT_CONTEXT](../PROJECT_CONTEXT.md)，设计与历史变更见[25号计划](25_规则与模型协同提取实现计划.md)。当前改变了选区职责，真实模型质量尚未验收。
 
 ## 1. 最短阅读路径
 
@@ -28,15 +28,16 @@ cli.execute → read_document → CollaborativeRunner.run
         宽泛表达/符号 → E00少量同章节上下文判断
         保留/待核 → 对应完整小节；没有更细结构时取完整所在章节
   → 按类别合并父子重叠候选，保留独立位置和多类用途
-  → 每个完整候选检查9000感知阈值和真实请求预算
-      可容纳：单次处理；否则以4000正文tokens为目标结构切分
+  → 每个完整候选检查5000感知阈值和真实请求预算
+      可容纳：单次处理；否则以2500正文tokens为目标结构切分
       direct：N01-A生成目录，N01-B/C整理要求
       anchors：E02多点原文锚定 → 固定Python回取
                A再N02-A转目录；B/C由E03整理；失败有限澄清后显式回退
   → 长候选分块结果按源序E03整合；短块直接采用
   → 多个同类候选按需E03整合
   → A目录直接采用，N02-B独立评审分册有界并发生成目录，源序收集
-  → N03融合 → N04根据C补充 → N05润色
+  → N03融合 → N04根据C补充（超长目录按E04明确子树归属处理）
+  → F01范围清理 → F02响应表达 → F03结构整理 → F04标题与格式 → 程序渲染
 ```
 
 关键词决定取哪个结构块，不决定块内哪行保留。完整候选以阅读模块已有章节/小节边界为准，不用编号猜测层级来缩小范围。不执行目录语义检查、自动修正或独立扩展建议。
@@ -68,17 +69,17 @@ cli.execute → read_document → CollaborativeRunner.run
 | `Extraction.locate` | 明确规则/E01直接选章；宽泛位置匹配与E00；完整回取和同类父子去重 |
 | `CollaborativeRunner.run`的N02-B分册展开 | 复用Extraction.parallel与executor请求限额；独立分册并发、源序收集，失败/无内容沿既有处理，N03依赖融合仍串行 |
 | `CollaborativeRunner.organize` | 直接处理locate给出的一个完整候选，不再按顶层章节重新合并独立小节 |
-| `TextWorkflowRunner.organize(adaptive=True)` | 完整候选先计量，超9000或硬预算不足才切分，独立块并发并按规划源序返回 |
+| `TextWorkflowRunner.organize(adaptive=True)` | 完整候选先计量，超5000或硬预算不足才切分，独立块并发并按规划源序返回 |
 | `organization_material/material_tokens/perception_fits` | 资料分区、正文与必要条件计量、硬预算统一准入 |
 | `token_chunks/split_chunk/expandable_tables` | 复用结构与负责范围切分；单元不可安全处理则明确失败 |
 | `Extraction.anchors` | E02原文起止/中间锚点验证，最多一次修正，不默认取第一匹配，不执行模型生成代码 |
-| `Extraction.summarize` | 单个已整理结果直接采用；分块/锚定原文/多位置按需整合；完整记录打包、有限层数、失败保留分册 |
+| `Extraction.summarize` | 单个已整理结果直接采用；分块/锚定原文/多位置按需整合；复用AdaptiveText；完整记录打包、超长单项继续切分、有限层数、失败保留分册 |
 
-4000只指导触发拆分后的正文大小，正文加必要条件仍受9000和实际请求预算约束。没有“每章最多5—6块”的硬限制，依阅读模块实际边界和token量决定。原文、补充和程序失败不静默裁剪。输出nonempty和调用成功均不代表语义完整。
+2500只指导触发拆分后的正文大小，正文加必要条件仍受5000和实际请求预算约束。没有“每章最多5—6块”的硬限制，依阅读模块实际边界和token量决定。原文、补充和程序失败不静默裁剪。输出nonempty和调用成功均不代表语义完整。
 
 ## 5. Prompt与provider
 
-模板在`model/prompts/text/`，注册在`model/text_tasks.py`。模板版本separated-material-provider-2，本轮不改正文。A直接目录、B/C原句要求；B目录显式保留列项和评价维度。
+模板在`model/prompts/text/`，注册在`model/text_tasks.py`。模板版本staged-refinement-1，新分层模板为待用户审阅草稿。A直接目录、B/C原句要求；B目录显式保留列项和评价维度。
 
 `TextMaterial`分body、context（位置）、supplement（来源补充）、feedback，所有资料位于任务说明之后的`---`后。OpenAI保留system角色与user任务/资料；train是一份完整query，不加裸system/user文字。runner规划和executor使用同一provider渲染；train input.md等于实际query，OpenAI审计用角色标题展示。旧P多角色train序列化兼容保留。
 
@@ -88,7 +89,7 @@ cli.execute → read_document → CollaborativeRunner.run
 
 ModelExecutor复用逻辑并发、总调用额度、预算、指纹、逐任务采用及审计。train_batch.py复用query_list微批和共享票据；任务独立采用、乱序按ID、失败隔离，未知提交不盲目重提。text train优先，示例温度0、thinking关闭；不据此承诺准确性。
 
-应用0.15.2，flow collaborative-directory-5，规则complete-section-rules-2，模板separated-material-provider-2。需新run；旧版本仅只读status/export，不能跨新版本恢复。
+应用0.16.0，flow collaborative-directory-6，规则complete-section-rules-2，模板staged-refinement-1。需新run；旧版本仅只读status/export，不能跨新版本恢复。
 
 ```text
 run/stages/
@@ -131,3 +132,15 @@ run/stages/
 服务接口字段、max_tokens语义、三层超时、并发、提交与轮询示例见[26号服务调用说明](26_模型服务调用说明.md)。
 
 提示设计维护入口：docs/27_Prompt设计原则与示例.md；这里只描述当前代码职责，不从旧v0.1字段模板反推当前E/N业务契约。
+
+## 0.16.0 分层优化与中间结果长度处理
+
+- `model/text_directory.py`：宽容解析缩进、编号、Markdown标题；显式信号决定层级，平排或跳级诊断保留；render统一缩进。旧P的markdown_directory协议不接入。
+- `workflow/adaptive_text.py`：中间文本按实际请求计量，按行/段落偏移无损切分；目录优先完整子树，祖先作为上下文；输出过长交下一消费者继续分片，有限整合不收敛保留分册。
+- `workflow/directory_flow.py`：N03/N04完整请求准入；长目录E04选择真实子树路径，同一要求允许多个归属及新增；未选子树由程序保留。F01—F04逐层优化，失败保留上版、结构不明确或超四级不标最终完成。
+- `Extraction.summarize`委托AdaptiveText；已有E03-A/B/C按资料类型接续，新增E03-D接续B展开后的目录片段。
+- N05仅历史兼容。原文定位和N01-A/B/C筛选未调整，跨类别遗漏仍是已知限制。
+- stages/refinement/F01—F04.md及exports/refinement保存各层结果，c_consumption.json记录每份C的执行状态与处理产物，语义质量仍未自动验收。
+- 新任务通过text_tasks注册进入预算、thinking覆盖、审计和指纹。代码/流程/模板变化后使用新run；train窗口语义与服务参数不变。
+
+0.16.0离线验证：完整回归441项通过（20.61秒）；新增目录解析和长目录编排用例验证有限处理、源序与局部范围保留。9个真实旧样本31份材料/46片的输入规划通过，无新模型调用。详见reviews/staged_refinement_20261112_v016/验证报告.md。

@@ -47,7 +47,7 @@ def test_perception_boundary_counts_context_and_only_splits_above(tmp_path, offs
 
 
 def test_medium_input_ignores_historical_3000_cap(tmp_path):
-    runner, items = run_organization(tmp_path, ['x'*5000], {'N01-C':['完整要求']})
+    runner, items = run_organization(tmp_path, ['x'*3500], {'N01-C':['完整要求']})
     assert [r['_task_type'] for r in runner.executor.client.requests] == ['N01-C']
     assert items[0]['text'] == '完整要求'
 
@@ -55,7 +55,7 @@ def test_medium_input_ignores_historical_3000_cap(tmp_path):
 def test_hard_budget_triggers_split_below_perception_threshold(tmp_path):
     runner, items = run_organization(tmp_path, ['x'*5000],
         {'N01-C':['要求']*20, 'E03-C':['完整要求']},
-        context_tokens=5500, service_context_tokens=5500)
+        context_tokens=5500, service_context_tokens=5500, long_input_threshold_tokens=9000)
     plan = json.loads(next((tmp_path/'stages').glob('organization_plan_*.json')).read_text())
     assert plan['reason'] == 'request_budget'
     assert len(plan['chunks']) > 1
@@ -72,13 +72,21 @@ def test_no_extra_category_summary_for_consolidated_single_position(tmp_path):
     assert len(runner.executor.client.requests) == calls
 
 
-def test_oversize_summary_record_is_preserved_without_sending(tmp_path):
-    runner, _ = run_organization(tmp_path, ['短材料'], {'N01-C':['x'*10000]})
-    item = {'text':'x'*10000, 'artifact_id':'test-source'}
-    result = asyncio.run(runner.extraction.summarize('C', [item], force=True))
-    assert result == [item]
-    assert runner.unprocessed[-1]['task_type'] == 'E03-C'
-    assert [r['_task_type'] for r in runner.executor.client.requests] == ['N01-C']
+def test_oversize_summary_record_is_split_and_retained_on_failure(tmp_path):
+    async def run():
+        runner = WorkflowRunner(tmp_path, config(transport_retries=0), FakeModelClient([]))
+        runner.manifest = {}
+        runner.extraction = Extraction(runner, document([]), '')
+        text = 'x' * 10000
+        item = {'text':text, 'artifact_id':runner.artifacts.put('fixture', {'text':text})}
+        try:
+            result = await runner.extraction.summarize('C', [item], force=True)
+            assert ''.join(x['text'] for x in result) == text
+            assert runner.unprocessed
+            assert all(runner.perception_fits('E03-C', x['text']) for x in result)
+        finally:
+            await runner.aclose()
+    asyncio.run(run())
 
 
 def test_summary_uses_finite_hierarchy_and_preserves_failed_groups(tmp_path):
@@ -88,7 +96,7 @@ def test_summary_uses_finite_hierarchy_and_preserves_failed_groups(tmp_path):
         text = str(n)*4000
         aid = runner.artifacts.put('fixture', {'text':text})
         items.append({'text':text, 'artifact_id':aid})
-    runner = WorkflowRunner(tmp_path, config(), FakeModelClient({
+    runner = WorkflowRunner(tmp_path, config(long_input_threshold_tokens=9000), FakeModelClient({
         'E03-C':['甲'*300,'乙'*300,'统一要求']}))
     runner.manifest = {}
     runner.extraction = Extraction(runner, document([]), '')
@@ -166,7 +174,7 @@ def test_parallel_completion_is_merged_in_source_order(tmp_path):
 def test_failed_summary_keeps_full_failed_group(tmp_path):
     from bid_outline.model.client import ModelClientError
     async def run():
-        runner = WorkflowRunner(tmp_path, config(transport_retries=0), FakeModelClient({
+        runner = WorkflowRunner(tmp_path, config(transport_retries=0, long_input_threshold_tokens=9000), FakeModelClient({
             'E03-C':[ModelClientError('summary failed'), '第二分册整理']}))
         runner.manifest = {}
         runner.extraction = Extraction(runner, document([]), '')
@@ -198,7 +206,7 @@ def test_long_a_is_merged_once_and_never_regenerated(tmp_path):
         tasks = [r['_task_type'] for r in client.requests]
         assert tasks.count('N01-A')>1 and tasks.count('E03-A')==1
         assert 'N02-A' not in tasks
-        assert result['directory_text']=='技术方案\n    实施计划'
+        assert result['directory_text']=='技术方案\n  实施计划'
     asyncio.run(run())
 
 
@@ -206,7 +214,7 @@ def test_shared_conditions_larger_than_split_target_still_allow_processing(tmp_p
     async def run():
         doc = document([(['技术需求书'], 'x'*5000)])
         doc.elements[0].metadata['shared_context'] = '共同适用条件'+'y'*5000
-        runner = WorkflowRunner(tmp_path, config(), FakeModelClient({
+        runner = WorkflowRunner(tmp_path, config(long_input_threshold_tokens=9000, split_target_tokens=4000), FakeModelClient({
             'N01-C':['第一部分','第二部分'], 'E03-C':['完整条件与要求']}))
         runner.manifest = {}
         parent = runner.artifacts.put('document', doc.model_dump(mode='json'))

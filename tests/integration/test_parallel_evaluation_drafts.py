@@ -47,7 +47,7 @@ def test_independent_b_volumes_are_bounded_parallel_and_fused_in_order(tmp_path,
                 if task == 'N03':
                     self.merges.append(body)
                     return ModelResponse('累计目录12' if len(self.merges) == 1 else '累计目录123')
-                if task == 'N05':
+                if task in {'F01', 'F02', 'F03', 'F04'}:
                     return ModelResponse(body)
                 raise AssertionError(task)
 
@@ -64,7 +64,8 @@ def test_independent_b_volumes_are_bounded_parallel_and_fused_in_order(tmp_path,
             assert client.merges[0].index('目录1') < client.merges[0].index('目录2')
             if third_result == 'success':
                 assert client.merges[1].index('累计目录12') < client.merges[1].index('目录3')
-            assert result['directory_text'] == ('累计目录123' if third_result == 'success' else '累计目录12')
+            assert (result['directory_text'] or result['draft_text']) == ('累计目录123' if third_result == 'success' else '累计目录12')
+            assert bool(result['directory_text']) == (third_result == 'success')
             # All three logical tasks still receive independent audit/dependencies.
             tasks = [t for t in runner.repository.list_tasks() if t['task_type'] == 'N02-B']
             assert len(tasks) == 3 and all(t['dependencies'] for t in tasks)

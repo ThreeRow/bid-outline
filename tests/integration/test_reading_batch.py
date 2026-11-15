@@ -30,7 +30,7 @@ def fixture(tmp_path, samples=2):
     config=tmp_path/'config.json'
     config.write_text(json.dumps({'provider':'train','base_url':'http://never-called','model':'fake'}))
     responses=tmp_path/'responses.json'
-    responses.write_text(json.dumps({'E01':['无'],'N01-A':['总体技术方案'],'N05':['总体技术方案']}))
+    responses.write_text(json.dumps({'E01':['无'],'N01-A':['总体技术方案'],**{task:['总体技术方案'] for task in ('F01','F02','F03','F04')}}))
     return SimpleNamespace(input_dir=incoming,output=tmp_path/'batch',config=config,
         samples=[f'S{n:02d}' for n in range(1,samples+1)],parallel_files=5,concurrency=4,
         max_total_in_flight=20,train_batch_size=2,http_timeout=600,task_timeout=3600,poll_timeout=7200,

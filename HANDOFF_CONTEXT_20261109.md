@@ -1,5 +1,8 @@
 # 当前对话交接上下文
 
+> 2026-11-12 当前实现更新：应用0.16.0，flow collaborative-directory-6、模板staged-refinement-1。按28号计划实现5000/2500阈值、AdaptiveText循环规划、text_directory宽容解析、DirectoryFlow子树更新，以及E03-D/E04/F01—F04；N05退出默认主链。前端ABC筛选暂不调整。新模板为待审阅草稿，未调用真实模型。全离线回归441项通过（20.61秒），9个旧样本31份材料/46片规划保真与预算通过。报告位于reviews/staged_refinement_20261112_v016/验证报告.md。原24份批次不改写、不重跑；无主动commit。以下保留历史交接，当前代码以PROJECT_CONTEXT和CODE_GUIDE为准。
+
+
 > 2026-11-10侧对话更新：用户确认train max_tokens为总模型窗口。0.15.2已改为发送service_context_tokens；max_tokens=8192仅作本地生成预留/OpenAI输出额度，415项回归通过（29.61秒），无新模型调用。旧24份批次已结束，24份均有最终文本，17 incomplete/7 completed_with_issues。新服务说明为docs/26_模型服务调用说明.md。本文以下0.15.1批次“仍在运行”的描述为历史记录。
 
 > 正在后台真实测试：runs/reading24_directory_c20_v0151_01，PID970318。用户授权24份既有reading全流程生成目录，5文件×每文件4请求上限20，train批2/每文件2批；HTTP600秒、服务任务3600秒、轮询7200秒，温度0、thinking关闭。首批S01—S05已有train票据。代码与prompt已冻结到批次source_snapshot，后续工作区修改不影响本批。用户说启动后结束回复，待其提醒再查结果，不要重复启动。最新离线413项通过（20.80秒）。

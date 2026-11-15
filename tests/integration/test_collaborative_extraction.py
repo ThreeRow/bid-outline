@@ -25,6 +25,13 @@ def config(**updates):
 
 
 async def execute(path, doc, responses, **updates):
+    if isinstance(responses, dict) and 'N05' in responses:
+        responses = dict(responses)
+        final = responses.pop('N05')
+        # Explicit intermediate layer fixtures for this workflow contract.
+        for task in ('F01', 'F02', 'F03'):
+            responses[task] = ['技术方案']
+        responses['F04'] = final
     client = FakeModelClient(responses)
     runner = WorkflowRunner(path, config(**updates), client)
     try:
@@ -176,14 +183,14 @@ def test_resume_advances_endpoint_without_repeating_adopted_extraction(tmp_path)
         result,_=await execute(tmp_path,doc,{'E01':['无'],'N01-A':['格式内容'],'E03-A':['统一格式内容']},
                                stop_after='organized')
         assert result['organized']['A']=='格式内容'
-        client=FakeModelClient({'N05':['# 方案目录']})
+        client=FakeModelClient({task:['方案目录'] for task in ('F01','F02','F03','F04')})
         runner=WorkflowRunner(tmp_path,config(stop_after='directory'),client)
         try:
             resumed=await runner.run(resume=True)
         finally:
             await runner.aclose()
-        assert resumed['directory_text']=='# 方案目录'
-        assert [r['_task_type'] for r in client.requests]==['N05']
+        assert resumed['directory_text']=='方案目录'
+        assert [r['_task_type'] for r in client.requests]==['F01','F02','F03','F04']
     asyncio.run(run())
 
 
@@ -261,10 +268,10 @@ def test_anchor_a_source_is_converted_to_directory_once(tmp_path):
         doc=document([(['投标文件格式'],'技术部分包括：总体技术方案、培训方案。')])
         answers={'E02':['起始句：技术部分包括：总体技术方案、培训方案。\n结束句：技术部分包括：总体技术方案、培训方案。'],
             'N02-A':['总体技术方案\n培训方案'],'E03-A':['总体技术方案\n培训方案'],
-            'N05':['总体技术方案\n培训方案']}
+            'N05':['# 总体技术方案\n# 培训方案']}
         result,client=await execute(tmp_path,doc,answers,directory_assistance=False,extraction_mode='anchors')
         tasks=[r['_task_type'] for r in client.requests]
-        assert tasks==['E02','N02-A','N05']
+        assert tasks==['E02','N02-A','F01','F02','F03','F04']
         request=next(r for r in client.requests if r['_task_type']=='N02-A')
         instructions,body=request['messages'][-1]['content'].split('\n\n---\n\n',1)
         assert '截取内容所属章节' not in instructions
@@ -296,13 +303,14 @@ def test_none_in_summary_stops_generation_and_none_at_final_keeps_existing_draft
         result,client=await execute(tmp_path/'summary',document([(['第一章 投标文件格式'],'技术方案'),
             (['附件 技术文件'],'服务方案')]),{'N01-A':['技术方案','服务方案'],'E03-A':['无']},
                                     directory_assistance=False)
-        assert result['organized']['A']=='' and result['directory_text']==''
-        assert [r['_task_type'] for r in client.requests]==['N01-A','N01-A','E03-A']
+        assert result['organized']['A']=='技术方案\n\n服务方案' and result['directory_text']==''
+        assert result['status']=='incomplete'
+        assert any(x['task_type']=='E03-A' for x in result['unprocessed_ranges'])
         result,client=await execute(tmp_path/'final',doc,{'N01-A':['技术方案'],'E03-A':['技术方案'],'N05':['无']},
                                     directory_assistance=False)
         assert result['draft_text']=='技术方案' and result['directory_text']==''
         assert result['status']=='incomplete'
-        assert result['unprocessed_ranges'][-1]['task_type']=='N05'
+        assert result['unprocessed_ranges'][-1]['task_type']=='F04'
     asyncio.run(run())
 
 
