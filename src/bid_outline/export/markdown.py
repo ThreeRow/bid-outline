@@ -29,6 +29,9 @@ def export_result(result: dict, output: Path) -> dict[str, str]:
         if presentation:
             text = presentation['markdown']
             label = '阶段4目录初稿（未作语义验收）'
+        route = (result.get('state') or {}).get('c_generation_route', {})
+        if route.get('route') == 'c_fallback':
+            label = '生成路线：基于可用 C 分析起草（A/B 或上游仍有缺口）\n\n原因：' + '；'.join(route['reasons'])
         issues = result.get('issues', []) + result.get('unprocessed_ranges', [])
         files = {
             'backbone.md': f"# 技术标目录\n\n运行状态：{result['status']}\n\n{label}\n\n{text}\n",

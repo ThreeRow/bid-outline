@@ -48,6 +48,75 @@ async def execute(path, stop='technical', *, replies=None, resume=False, stage_i
         await runner.aclose()
 
 
+def test_c_only_starts_directory_then_next_analysis_supplements_it(tmp_path, monkeypatch):
+    original = document()
+    original.elements = original.elements[2:]
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    original_analyze = OverallRunner.analyze
+
+    async def analyze_twice(self):
+        await original_analyze(self)
+        item = self.state['analyses']['C'][0]
+        self.state['analyses']['C'].append(self.adaptive.save('另须提供巡检安排。', [item['artifact_id']]))
+
+    monkeypatch.setattr(OverallRunner, 'analyze', analyze_twice)
+    replies = {**RESPONSES, 'G07-C-INIT': ['培训方案'], 'G07-C': ['培训方案\n  培训安排\n巡检安排']}
+    result, fake = asyncio.run(execute(tmp_path, 'draft', replies=replies))
+    calls = [r for r in fake.requests if r['_task_type'].startswith('G07-C')]
+    assert [r['_task_type'] for r in calls] == ['G07-C-INIT', 'G07-C']
+    assert '完整当前目录：' not in calls[0]['messages'][-1]['content']
+    assert '完整当前目录：\n培训方案' in calls[1]['messages'][-1]['content']
+    assert result['stage4_completed'] and '巡检安排' in result['draft_text']
+    assert result['state']['c_generation_route']['route'] == 'c_only'
+
+
+@pytest.mark.parametrize('a_answer', ['无', '报价表'])
+def test_missing_or_scoped_out_ab_directory_uses_labeled_c_fallback(tmp_path, monkeypatch, a_answer):
+    from bid_outline.export.markdown import export_result
+
+    original = document()
+    original.elements = [original.elements[0], original.elements[2]]
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    result, fake = asyncio.run(execute(tmp_path, 'directory', replies={**RESPONSES, 'N01-A': [a_answer],
+        'G07-C-INIT': ['培训方案']}))
+    calls = [r for r in fake.requests if r['_task_type'].startswith('G07-C')]
+    assert [r['_task_type'] for r in calls] == ['G07-C-INIT']
+    assert '完整当前目录：' not in calls[0]['messages'][-1]['content']
+    assert '培训方案' in result['draft_text']
+    assert not result['stage4_completed']
+    assert result['state']['c_generation_route'] == {'route': 'c_fallback', 'reasons': ['已有 A/B 依据但未形成可用目录']}
+    export_result(result, tmp_path / 'output')
+    exported = (tmp_path / 'output/backbone.md').read_text()
+    assert '已有 A/B 依据但未形成可用目录' in exported and '培训方案' in exported
+
+
+@pytest.mark.parametrize('kind', ['invalid_section_path', 'missing_reader_validation', 'reader_status_mismatch', None])
+def test_reader_uncertainty_uses_labeled_c_fallback(tmp_path, monkeypatch, kind):
+    original = document()
+    original.elements = original.elements[2:]
+    if kind:
+        original.diagnostics = [{'kind': kind}]
+    else:
+        original.metadata['reader_status'] = 'incomplete'
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    result, fake = asyncio.run(execute(tmp_path, 'draft', replies={**RESPONSES, 'G07-C-INIT': ['培训方案']}))
+    assert [r['_task_type'] for r in fake.requests if r['_task_type'].startswith('G07-C')] == ['G07-C-INIT']
+    assert '培训安排' in result['state']['analyses']['C'][0]['text']
+    assert '培训方案' in result['draft_text']
+    assert not result['stage4_completed']
+    assert result['state']['c_generation_route'] == {'route': 'c_fallback', 'reasons': ['上游读取或定位尚未确认完整']}
+
+
+def test_reader_uncertainty_does_not_block_c_supplement_with_usable_directory(tmp_path, monkeypatch):
+    original = document()
+    original.diagnostics = [{'kind': 'missing_reader_validation'}]
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    result, fake = asyncio.run(execute(tmp_path, 'draft'))
+    calls = [r['_task_type'] for r in fake.requests if r['_task_type'].startswith('G07-C')]
+    assert calls == ['G07-C'] and '培训安排' in result['draft_text']
+    assert result['state']['c_generation_route']['route'] == 'supplement'
+
+
 def test_scope_is_applied_atomically_and_rename_preserves_node_identity(tmp_path):
     result, client = asyncio.run(execute(tmp_path))
     assert result['status'] == 'completed'

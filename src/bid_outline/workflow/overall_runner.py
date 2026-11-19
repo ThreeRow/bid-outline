@@ -1,5 +1,6 @@
 """Whole-directory stages with program-owned trees and explicit checkpoints."""
 import asyncio
+from collections import deque
 import json
 import re
 
@@ -293,15 +294,37 @@ class OverallRunner(CollaborativeRunner):
                 'parents': self.refs(current), 'error': '范围清理后无技术节点；保留材料，不重新生成被剔除内容'})
             self.state['expanded'] = current
             return
-        if category == 'C' and self.state['technical'] and not self.state['technical']['text'].strip():
-            self.state['draft'] = current
-            return
-        for item in self.state['analyses'][category]:
-            if item.get('processing_failed') or item.get('blocked'):
-                continue
+        analyses = [item for item in self.state['analyses'][category] if item['text'].strip()
+                    and not (item.get('processing_failed') or item.get('blocked') or item.get('no_content'))]
+        if category == 'C' and analyses and current and current['text'].strip():
+            self.state['c_generation_route'] = {'route': 'supplement', 'reasons': ['已有可用目录']}
+        if category == 'C' and analyses and not (current and current['text'].strip()):
+            organized = self.state['organized']
+            has_ab_basis = (self.state['framework'] or self.state['technical'] or current or organized['A'] or organized['B'] or
+                            any(row['category'] in {'A', 'B'} for row in self.extraction.selected))
+            # Upstream uncertainty changes how we label the draft, not whether we try.
+            uncertain_reader_diagnostics = {'invalid_section_path', 'missing_reader_validation', 'reader_status_mismatch'}
+            document = self.extraction.index.document
+            upstream_gap = (
+                any(x.get('scope') == 'upstream_reader' or x.get('task_type') == 'E01' for x in self.unprocessed)
+                or any(issue.get('kind') == 'missing_section_index' for issue in self.issues)
+                or any(isinstance(issue, dict) and issue.get('kind', issue.get('code')) in uncertain_reader_diagnostics
+                       for issue in document.diagnostics)
+                or document.metadata.get('reader_status') == 'incomplete'
+            )
+            reasons = [reason for applies, reason in ((has_ab_basis, '已有 A/B 依据但未形成可用目录'),
+                       (upstream_gap, '上游读取或定位尚未确认完整')) if applies]
+            route = {'route': 'c_fallback' if reasons else 'c_only',
+                     'reasons': reasons or ['未发现 A/B 依据或已知上游缺口']}
+            self.state['c_generation_route'] = route
+            if reasons:
+                self.issues.append({'kind': 'c_generation_fallback', **route, 'parents': self.refs(analyses)})
+            current = None  # An empty adopted tree is not a directory input for INIT.
+            task = 'G07-C-INIT'
+        for item in analyses:
             def material(text):
-                heading = '完整当前目录：\n' + current['text'] if current else '当前尚无目录。'
-                body = heading + '\n\n本次' + ('评审要求分析' if category == 'B' else '技术响应分析') + '：\n' + text
+                heading = '完整当前目录：\n' + current['text'] + '\n\n' if current else ''
+                body = heading + '本次' + ('评审要求分析' if category == 'B' else '技术响应分析') + '：\n' + text
                 source_context = '来源章节：\n' + item['source_heading'] if item.get('source_heading') else ''
                 original = source_links(text)
                 # The source is supplemental. Never reduce a record to the
@@ -320,67 +343,68 @@ class OverallRunner(CollaborativeRunner):
             # the actual hard window, not split into independently generated chapters.
             pieces = self.adaptive.split(task, item, material, body_limit=self.config.long_input_threshold_tokens,
                 context='完整目录与分析材料共同预算', request_only=True)
-            for piece in pieces:
-                if piece.get('blocked'):
+            pending = deque(pieces)
+            while pending:
+                part = pending.popleft()
+                if part.get('blocked'):
                     continue
-                inputs = material(piece['text'])
-                if not self.fits(task, inputs):
-                    # Earlier pieces may have expanded the directory after the
-                    # initial plan. Replan only this incoming piece with the new
-                    # complete directory; never truncate current content.
-                    pending = self.adaptive.split(task, piece, material,
+                # A preceding part may have created or grown the directory.
+                request = material(part['text'])
+                if not self.fits(task, request):
+                    smaller = self.adaptive.split(task, part, material,
                         body_limit=self.config.split_target_tokens, request_only=True,
-                        context='累计目录增长后的完整请求预算')
-                else:
-                    pending = [piece]
-                for part in pending:
-                    if part.get('blocked'):
-                        continue
-                    result = await self.attempt(task, material(part['text']), self.refs([current, part]),
-                                                'B完整目录展开' if category == 'B' else 'C完整目录补充')
-                    record = {'category': category, 'input_artifact_id': part['artifact_id'],
-                        'before_version': current.get('directory_version_artifact_id') if current else None,
-                        'output_artifact_id': result['artifact_id'] if result else None, 'status': 'failed'}
-                    if result and not result.get('no_content'):
-                        try:
-                            old = parse(current['text'], allow_flat=True).roots if current else []
-                            candidate = parse(result['text'], allow_flat=True)
-                            if candidate.status != 'parse':
-                                raise TaskExecutionError('完整候选结构仍不明确')
-                            candidate_roots = candidate.roots
-                            mappings = self.correspondences(old)
-                            proofs = proof_requirements(old, self.sources('B'), mappings)
-                            bound = {(p['object'], p['proof'], tuple(p['source']['element_ids']), p['source'].get('row'))
-                                     for p in proofs if p['path']}
-                            for proof in proof_requirements(candidate_roots, self.sources('B'), mappings):
-                                ref = proof['source']
-                                if proof['path'] and (proof['object'], proof['proof'], tuple(ref['element_ids']), ref.get('row')) not in bound:
-                                    proofs.append(proof)
-                            linked = source_links(part['text'])
-                            effective, actions = merge_whole(old, candidate_roots,
-                                correspondences=mappings, proofs=proofs,
-                                conditional=conditional_limits(linked) if category == 'C' else (),
-                                removed_scope=[a['path'] for a in self.state.get('scope_actions', []) if a['action'] == '剔除'])
-                            before = render(old)
-                            if actions['pending']:
-                                self.issues.extend({'kind': 'whole_update_pending', 'task_type': task,
-                                    'candidate': result['artifact_id'], **entry} for entry in actions['pending'])
-                            if not effective:
-                                raise TaskExecutionError('没有可采用的目录条目；原答已留档')
-                            adjusted = self.adaptive.save(render(effective), self.refs([current, part, result, linked]),
-                                original_candidate_artifact_id=result['artifact_id'], whole_update=actions, source_links=linked)
-                            if current is None or before != adjusted['text']:
-                                current = self.adopt(adjusted, 'expanded' if category == 'B' else 'draft', allow_flat=True)
-                            record['adoption_artifact_id'] = adjusted['artifact_id']
-                            record.update(status='partial' if actions['pending'] else 'processed',
-                                          after_version=current['directory_version_artifact_id'])
-                        except TaskExecutionError as exc:
-                            self.unprocessed.append({'task_type': task, 'scope': '完整目录更新',
-                                'parents': self.refs([current, part, result]), 'error': str(exc)})
-                    elif result:
+                        context='目录更新后的完整请求预算')
+                    pending.extendleft(reversed(smaller))
+                    continue
+                label = {'G06-B': 'B完整目录展开', 'G07-C': 'C完整目录补充', 'G07-C-INIT': 'C初始目录起草'}[task]
+                result = await self.attempt(task, request, self.refs([current, part]), label)
+                record = {'category': category, 'task_type': task, 'input_artifact_id': part['artifact_id'],
+                    'before_version': current.get('directory_version_artifact_id') if current else None,
+                    'output_artifact_id': result['artifact_id'] if result else None, 'status': 'failed'}
+                if result and not result.get('no_content'):
+                    try:
+                        old = parse(current['text'], allow_flat=True).roots if current else []
+                        candidate = parse(result['text'], allow_flat=True)
+                        if candidate.status != 'parse':
+                            raise TaskExecutionError('完整候选结构仍不明确')
+                        candidate_roots = candidate.roots
+                        mappings = self.correspondences(old)
+                        proofs = proof_requirements(old, self.sources('B'), mappings)
+                        bound = {(p['object'], p['proof'], tuple(p['source']['element_ids']), p['source'].get('row'))
+                                 for p in proofs if p['path']}
+                        for proof in proof_requirements(candidate_roots, self.sources('B'), mappings):
+                            ref = proof['source']
+                            if proof['path'] and (proof['object'], proof['proof'], tuple(ref['element_ids']), ref.get('row')) not in bound:
+                                proofs.append(proof)
+                        linked = source_links(part['text'])
+                        effective, actions = merge_whole(old, candidate_roots,
+                            correspondences=mappings, proofs=proofs,
+                            conditional=conditional_limits(linked) if category == 'C' else (),
+                            removed_scope=[a['path'] for a in self.state.get('scope_actions', []) if a['action'] == '剔除'])
+                        before = render(old)
+                        if actions['pending']:
+                            self.issues.extend({'kind': 'whole_update_pending', 'task_type': task,
+                                'candidate': result['artifact_id'], **entry} for entry in actions['pending'])
+                        if not effective:
+                            raise TaskExecutionError('没有可采用的目录条目；原答已留档')
+                        adjusted = self.adaptive.save(render(effective), self.refs([current, part, result, linked]),
+                            original_candidate_artifact_id=result['artifact_id'], whole_update=actions, source_links=linked)
+                        if current is None or before != adjusted['text']:
+                            current = self.adopt(adjusted, 'expanded' if category == 'B' else 'draft', allow_flat=True)
+                        record['adoption_artifact_id'] = adjusted['artifact_id']
+                        record.update(status='partial' if actions['pending'] else 'processed',
+                                      after_version=current['directory_version_artifact_id'])
+                    except TaskExecutionError as exc:
                         self.unprocessed.append({'task_type': task, 'scope': '完整目录更新',
-                            'parents': self.refs([current, part, result]), 'error': '非空输入回复无；保留上版与未处理材料'})
-                    self.state.setdefault('material_consumption', []).append(record)
+                            'parents': self.refs([current, part, result]), 'error': str(exc)})
+                elif result:
+                    self.unprocessed.append({'task_type': task, 'scope': '完整目录更新',
+                        'parents': self.refs([current, part, result]), 'error': '非空输入回复无；保留上版与未处理材料'})
+                self.state.setdefault('material_consumption', []).append(record)
+                if task == 'G07-C-INIT' and current:
+                    task = 'G07-C'
+                    if self.state['c_generation_route']['route'] == 'c_only':
+                        self.issues[:] = [issue for issue in self.issues if issue.get('kind') != 'no_framework']
         key = 'expanded' if category == 'B' else 'draft'
         self.state[key] = current
         if category == 'B':
@@ -556,6 +580,7 @@ class OverallRunner(CollaborativeRunner):
                 for values in self.state['analyses'].values() for x in values)
             stage4_completed = bool(target >= OVERALL_STAGES.index('draft') and self.state.get('draft')
                 and self.state['draft']['text'].strip() and not analysis_failed
+                and self.state.get('c_generation_route', {}).get('route') != 'c_fallback'
                 and not any(str(x.get('task_type', '')).startswith(('G', 'R')) and x.get('task_type') != 'G08' for x in self.unprocessed)
                 and sum(x.get('task_type') != 'G08' for x in self.unprocessed) ==
                 self.state.get('generation_errors_start', len(self.unprocessed)))
