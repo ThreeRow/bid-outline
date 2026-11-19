@@ -4,6 +4,7 @@ import json
 from hashlib import sha256
 
 from bid_outline.model.text_directory import parse, render
+from bid_outline.model.directory_labels import display_label
 from bid_outline.export.markdown import write_atomic
 from .artifact_store import canonical
 from .repository import VersionConflict
@@ -85,7 +86,8 @@ class DirectoryHistory:
                                 (record['update_id'], canonical(record).decode()))
 
     def submit(self, stream, update_key, source_artifact_id, *, expected_parent=None,
-               allow_flat=False, target_title=None, max_depth=None, allow_empty=False, renames=None):
+               allow_flat=False, target_title=None, max_depth=None, allow_empty=False, renames=None,
+               annotations=None):
         """Idempotently evaluate a complete directory reply and move one stream.
 
         Rejected candidates are recorded but never move the head. Callers must
@@ -97,7 +99,10 @@ class DirectoryHistory:
         options = {'allow_flat': allow_flat, 'target_title': target_title, 'max_depth': max_depth,
                    'allow_empty': allow_empty}
         key = identity('du_', [stream, update_key])
-        signature = identity('input_', [source_artifact_id, expected_parent, options, renames or {}])
+        signature_parts = [source_artifact_id, expected_parent, options, renames or {}]
+        if annotations is not None:
+            signature_parts.append(annotations)
+        signature = identity('input_', signature_parts)
         previous = self.update(key)
         if previous:
             if previous['signature'] != signature:
@@ -107,6 +112,8 @@ class DirectoryHistory:
             'source_artifact_id': source_artifact_id, 'expected_parent': expected_parent,
             'signature': signature, 'options': options, 'renames': renames or {},
             'repair_attempts': 0, 'semantic_quality': 'not_evaluated'}
+        if annotations is not None:
+            record['annotations'] = annotations
         tree = parse(text, **options)
         return self._commit(record, tree)
 
@@ -173,7 +180,8 @@ class DirectoryHistory:
         for node in old['nodes']:
             siblings.setdefault((node['parent_id'], renames.get(node['node_id'], node['title'])), []).append(node)
         output, reused, added, ambiguous = [], [], [], []
-        def visit(nodes, parent_id):
+        annotations = {tuple(row['position']): row['fields'] for row in record.get('annotations', [])}
+        def visit(nodes, parent_id, prefix=()):
             counts = Counter(node.title for node in nodes)
             for order, node in enumerate(nodes, 1):
                 matches = siblings.get((parent_id, node.title), [])
@@ -186,8 +194,10 @@ class DirectoryHistory:
                     if matches or counts[node.title] > 1:
                         ambiguous.append({'title': node.title, 'parent_id': parent_id,
                                           'old_candidates': [x['node_id'] for x in matches]})
-                output.append({'node_id': node_id, 'parent_id': parent_id, 'order': order, 'title': node.title})
-                visit(node.children, node_id)
+                position = (*prefix, order)
+                output.append({'node_id': node_id, 'parent_id': parent_id, 'order': order, 'title': node.title,
+                               **annotations.get(position, {})})
+                visit(node.children, node_id, position)
         visit(tree.roots, None)
         return {'contract': 'directory-tree-1', 'stream': record['stream'],
             'parent_version_id': record['expected_parent'], 'nodes': output,
@@ -198,7 +208,7 @@ class DirectoryHistory:
                 'ambiguous_correspondence': ambiguous,
                 'renamed': {node_id: title for node_id, title in renames.items() if node_id in reused}}}
 
-    def render_version(self, artifact_id, *, numbered=False):
+    def render_version(self, artifact_id, *, numbered=False, display=False, markdown=False):
         version = self.artifacts.get(artifact_id)
         children = {}
         for node in version['nodes']:
@@ -208,7 +218,10 @@ class DirectoryHistory:
             for node in sorted(children.get(parent, []), key=lambda n: n['order']):
                 current = prefix + [node['order']]
                 number = '.'.join(map(str, current)) + ' ' if numbered else ''
-                lines.append('  ' * len(prefix) + number + node['title'])
+                title = display_label(node) if display else node['title']
+                if markdown:
+                    title = title.replace('\\', '\\\\').replace('*', r'\*').replace('_', r'\_').replace('`', r'\`').replace('[', r'\[').replace('<', '&lt;')
+                lines.append(('    ' if markdown else '  ') * len(prefix) + ('- ' if markdown else '') + number + title)
                 visit(node['node_id'], current)
         visit(None, [])
         return '\n'.join(lines)

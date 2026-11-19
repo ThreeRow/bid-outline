@@ -28,7 +28,7 @@ RESPONSES = {
     'N01-C': ['必须提供培训安排，响应时间不超过2小时。'],
     'G01': ['实施方案'],
     'G02': ['商务技术部分\n  总体方案\n  实施方案\n资格证明\n  营业执照\n报价表\n  分项报价'],
-    'G03': ['1：改名：技术部分\n2：剔除\n3：剔除'],
+    'G03': ['1：改名：技术部分'],
     'G04-B': ['实施方案：部署、联调分别展开；完整性评价实施方案。'],
     'G04-C': ['培训安排必须提供；响应时间不超过2小时，适用于本项目。'],
     'G06-B': ['技术部分\n  总体方案\n  实施方案\n    部署\n    联调'],
@@ -59,18 +59,19 @@ def test_scope_is_applied_atomically_and_rename_preserves_node_identity(tmp_path
     assert old['nodes'][0]['node_id'] == new['nodes'][0]['node_id']
     assert len(state['scope_actions']) == 3
     material = next(q for q in client.requests if q['_task_type'] == 'G03')['messages'][-1]['content']
-    assert all(x in material for x in ('总体方案', '营业执照', '分项报价', '原有格式编制依据'))
+    assert all(x in material for x in ('总体方案', '原有格式编制依据'))
+    requested = material.split('原有格式编制依据', 1)[0]
+    assert '营业执照' not in requested and '分项报价' not in requested
     assert not {'N02-B', 'N03', 'N04', 'F01'} & {q['_task_type'] for q in client.requests}
     assert [x['stage'] for x in result['checkpoints']] == ['candidates', 'organized', 'framework', 'technical']
 
 
-@pytest.mark.parametrize('text', ['1：保留\n2：剔除', '1：保留\n1：剔除\n3：保留', '1：改名\n2：保留\n3：保留',
-                                 '1：保留\n2：剔除\n4：保留'])
-def test_invalid_scope_cannot_partially_mutate_framework(tmp_path, text):
+@pytest.mark.parametrize('text', ['1：保留\n1：剔除', '1：改名', '4：保留', '1：剔除'])
+def test_scope_uncertainty_keeps_local_branch_and_automatic_repairs(tmp_path, text):
     result, _ = asyncio.run(execute(tmp_path, replies={**RESPONSES, 'G03': [text]}))
-    assert result['status'] == 'incomplete'
-    assert result['state']['technical'] is None
-    assert result['directory_version_artifact_id'] == result['state']['framework']['directory_version_artifact_id']
+    assert result['status'] == 'completed_with_issues'
+    assert result['state']['technical']['text'] == '商务技术部分\n  总体方案\n  实施方案'
+    assert any(x['kind'] == 'scope_pending' for x in result['issues'])
 
 
 def test_framework_resume_and_import_do_not_repeat_models_or_reassign_existing_identity(tmp_path):
@@ -144,11 +145,13 @@ def test_failed_c_keeps_b_tree_and_does_not_claim_stage4_success(tmp_path):
     assert '联调' in result['draft_text']
 
 
-def test_missing_framework_does_not_call_b_task_with_false_input_description(tmp_path):
+def test_ambiguous_scope_does_not_block_remaining_generation(tmp_path):
     result, client = asyncio.run(execute(tmp_path, 'directory', replies={**RESPONSES,
-        'G03': ['1：保留']}))
-    assert result['status'] == 'incomplete' and not result['stage4_completed']
-    assert 'G06-B' not in [q['_task_type'] for q in client.requests]
+        'G03': ['1：改名'], 'G06-B': ['商务技术部分\n  实施方案\n    联调'],
+        'G07-C': ['商务技术部分\n  培训安排']}))
+    assert result['status'] == 'completed_with_issues'
+    assert 'G06-B' in [q['_task_type'] for q in client.requests]
+    assert all(t in result['draft_text'] for t in ('总体方案', '联调', '培训安排'))
 
 
 def test_resume_from_b_directory_runs_only_c_and_preserves_tree_identity(tmp_path):
@@ -180,6 +183,8 @@ def test_long_analysis_is_split_while_every_request_retains_whole_directory(tmp_
         runner.adaptive = AdaptiveText(runner)
         runner.history = DirectoryHistory(runner.repository, runner.artifacts)
         runner.tree_decisions = []
+        runner.state = {'organized': {'A': []}}
+        runner.source_cache = {'B': []}
         directory = '技术部分\n' + '\n'.join('  既有主题' + str(i) for i in range(40))
         analysis = '\n'.join('应分析对象条件' + str(i) for i in range(20))
         initial = runner.adopt(runner.adaptive.save(directory, []), 'technical', allow_flat=True)
@@ -198,3 +203,44 @@ def test_long_analysis_is_split_while_every_request_retains_whole_directory(tmp_
         finally:
             await runner.aclose()
     asyncio.run(run())
+
+
+def test_directory_keeps_preview_until_g08_approval_then_attaches_to_scored_object(tmp_path, monkeypatch):
+    from bid_outline.export.markdown import export_result
+    from bid_outline.workflow import stage4_dimensions
+
+    # Keep G04-B as a detailed output; only the read source is used to bind G08.
+    original = document()
+    original.elements[1].text = '实施方案：按方案内容是否完整综合评为优、良、一般。'
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    replies = {**RESPONSES, 'N01-B': ['实施方案：按方案内容是否完整综合评为优、良、一般。'],
+               'G08': ['1：completeness']}
+    preview, fake = asyncio.run(execute(tmp_path / 'preview', 'directory', replies=replies))
+    assert preview['state']['dimension_status'] == 'pending_prompt_approval'
+    assert 'G08' not in [r['_task_type'] for r in fake.requests]
+    assert '本次资料：\n位置 1：技术部分 / 实施方案' in preview['state']['dimension_decisions'][0]['preview'][-1]['content']
+    monkeypatch.setattr(stage4_dimensions, 'approved', lambda: True)
+    enabled, fake = asyncio.run(execute(tmp_path / 'enabled', 'directory', replies=replies))
+    assert enabled['state']['dimension_status'] == 'processed' and enabled['stage4_completed']
+    assert enabled['state']['draft']['text'].count('方案完整性') == 0
+    assert enabled['draft_text'].count('方案完整性') == 1
+    written = export_result(enabled, tmp_path / 'output')
+    assert '方案完整性' in (tmp_path / 'output/directory.txt').read_text()
+    assert '方案完整性' in (tmp_path / 'output/backbone.md').read_text()
+    assert 'directory.txt' in written
+    assert [r['_task_type'] for r in fake.requests].count('G08') == 1
+
+
+def test_c_uses_detailed_analysis_plus_whole_source_and_preserves_previous_tree(tmp_path, monkeypatch):
+    original = document()
+    original.elements[2].text = '仅严重故障：2 小时内响应，4 小时内修复。计划停机除外。'
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    replies = {**RESPONSES, 'N01-C': ['仅严重故障：2 小时内响应，4 小时内修复。计划停机除外。'],
+               'G04-C': ['修复要求：4 小时内修复。'],
+               'G07-C': ['技术部分\n  4小时内修复\n  巡检安排']}
+    result, fake = asyncio.run(execute(tmp_path, 'draft', replies=replies))
+    request = next(r for r in fake.requests if r['_task_type'] == 'G07-C')['messages'][-1]['content']
+    assert '本次技术响应分析：\n修复要求：4 小时内修复。' in request
+    assert '补充上下文：\n仅严重故障：2 小时内响应，4 小时内修复。计划停机除外。' in request
+    assert '4小时内修复' not in result['draft_text']
+    assert all(t in result['draft_text'] for t in ('联调', '巡检安排'))

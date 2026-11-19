@@ -246,7 +246,7 @@ def test_cli_uses_text_flow_and_export_is_read_only(tmp_path, monkeypatch, capsy
     assert cli.main(['export', '--run', str(run_dir)]) == 0
     capsys.readouterr()
     manifest, tasks, attempts = cli.read_state(run_dir)
-    assert manifest['flow_version'] == 'overall-directory-1'
-    assert {t['task_type'] for t in tasks} == {'E01', 'N01-A', 'G03'}
-    assert len(attempts) == 3
+    assert manifest['flow_version'] == 'overall-directory-2'
+    assert {t['task_type'] for t in tasks} == {'E01', 'N01-A'}
+    assert len(attempts) == 2
     assert '总体技术方案' in (run_dir / 'exports/backbone.md').read_text()

@@ -1,0 +1,66 @@
+{
+  "completeness": {
+    "title": "方案完整性",
+    "aliases": [
+      "完整性",
+      "内容完整性"
+    ]
+  },
+  "clarity": {
+    "title": "思路清晰度",
+    "aliases": [
+      "思路清晰性",
+      "清晰性"
+    ]
+  },
+  "feasibility": {
+    "title": "方案可行性",
+    "aliases": [
+      "可行性"
+    ]
+  },
+  "operability": {
+    "title": "方案可操作性",
+    "aliases": [
+      "可操作性",
+      "可实施性"
+    ]
+  },
+  "advancement": {
+    "title": "技术先进性",
+    "aliases": [
+      "先进性"
+    ]
+  },
+  "rationality": {
+    "title": "方案合理性",
+    "aliases": [
+      "合理性"
+    ]
+  },
+  "targetedness": {
+    "title": "方案针对性",
+    "aliases": [
+      "针对性"
+    ]
+  },
+  "reliability": {
+    "title": "技术可靠性",
+    "aliases": [
+      "可靠性"
+    ]
+  },
+  "compatibility": {
+    "title": "系统兼容性",
+    "aliases": [
+      "兼容性"
+    ]
+  },
+  "scalability": {
+    "title": "系统可扩展性",
+    "aliases": [
+      "可扩展性",
+      "扩展性"
+    ]
+  }
+}

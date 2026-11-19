@@ -10,6 +10,7 @@ TASKS = {
     'G04-C': ('详细分析技术响应要求', '05_requirement_analysis'),
     'G06-B': ('按评审分析展开完整目录', '06_whole_generation'),
     'G07-C': ('按技术分析补充完整目录', '07_whole_supplement'),
+    'G08': ('选择有原文依据的主观评价维度', '08_dimensions'),
     'R01': ('目录章节结构分析', '00_structure_repair'),
     'R02': ('根据结构分析恢复目录', '00_structure_repair'),
     'E01': ('目录辅助定位', '00_location'),

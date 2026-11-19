@@ -1,6 +1,7 @@
 """Directory syntax and diagnostics. A candidate tree is not adoption evidence."""
 from dataclasses import dataclass, field
 import re
+import unicodedata
 
 
 @dataclass
@@ -34,6 +35,10 @@ def _line(raw, number):
     expanded = raw.replace('\u3000', '  ').expandtabs(4)
     title = expanded.strip()
     indent = len(expanded) - len(expanded.lstrip())
+    # Normalize only a recognizable list marker; keep the actual title and
+    # its measurements/attachment labels as supplied.
+    if marker := re.match(r'^([０-９0-9]+(?:[．.][０-９0-9]+)*[、．.)）])(?=\s*[^０-９0-9])', title):
+        title = unicodedata.normalize('NFKC', marker[1]) + title[marker.end():]
     # Only remove a complete bold wrapper, never embedded title punctuation.
     if title.startswith('**') and title.endswith('**') and title.count('**') == 2:
         title = title[2:-2].strip()
@@ -89,6 +94,10 @@ def parse(text, *, allow_flat=False, target_title=None, max_depth=None, allow_em
         if not title:
             problem('empty_title', '标题为空', item['line'])
     wrapper = None
+    if len(lines) > 1 and any(x['indent'] == lines[0]['indent'] and x['kind'] in {'chinese', 'decimal', 'markdown'} for x in lines[1:]) and all(
+            x['kind'] in {'chinese', 'decimal', 'markdown', 'letter', 'bracket'} or x['indent'] > lines[0]['indent']
+            for x in lines[1:]) and re.fullmatch(r'(?:(?:技术标|投标文件|响应文件)?目录)[：:]?', lines[0]['title']):
+        wrapper = lines.pop(0)['raw']
     if target_title and len(lines) > 1 and lines[0]['title'] == target_title:
         # Repeated target elsewhere makes wrapper removal ambiguous.
         if any(x['title'] == target_title for x in lines[1:]):

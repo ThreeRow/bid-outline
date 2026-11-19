@@ -20,7 +20,7 @@ bid-outline = "bid_outline.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"bid_outline.model" = ["prompts/*.txt", "prompts/*.md", "prompts/**/*.txt", "prompts/**/*.md", "prompts/*.json"]
+"bid_outline.model" = ["prompts/*.txt", "prompts/*.md", "prompts/**/*.txt", "prompts/**/*.md", "prompts/*.json", "prompts/**/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

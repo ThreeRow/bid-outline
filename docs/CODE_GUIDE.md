@@ -1,6 +1,6 @@
 # 代码导引：模块、文件与运行流转
 
-2026-11-17恢复记录：当前开发目录为`/groups/g900403/home/share/zxc/ztest/mem/bid-outline`，分支`main`；运行源码、Prompt、配置及测试恢复到`ca43691`。dev6失败修复完整归档在`codex/archive-failed-preserved-generation-20261117`的`dd9c91c`，没有继续接入本分支。下文阶段4代码导航用于定位恢复后的实际实现；待实施的新业务顺序见[36号设计](36_评分目录融合与按业务子树扩展方案设计.md)，经验与证据见[37号记录](37_历史错误实践与后续实现检查要点.md)。新方案尚未接入运行代码。
+当前 `main` 是阶段四增量版历史检查点，默认采用 `overall-directory-2`。详见[阶段四增量实现](stage4_additive_implementation.md)。下文保留原阶段四基线和历史代码导引；阅读、组织及详细分析的原有职责仍适用。
 
 核对日期：2026-11-16；本工作区为基于0.16.0的0.19.0.dev4，默认WorkflowRunner为OverallRunner，flow为overall-directory-1。已实现两阶段结构修复及阶段2—4；directory终点输出初步目录，尚未实现review、修订及末端评价维度添加。真实语义质量尚未验收。
 
