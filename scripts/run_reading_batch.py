@@ -174,18 +174,24 @@ async def run(args):
                     item['pid']=process.pid
                     publish()
                     item['exit_code']=await process.wait()
-                result=read_optional(folder/'generation/exports/provenance.json')
+                exports=folder/'generation/exports'
+                result=read_optional(exports/'provenance.json')
                 item.update(has_final_directory=bool(result.get('directory_text')),
                     has_draft=bool(result.get('draft_text')),directory_state=result.get('directory_state'),
                     has_normal_output=bool(result.get('stage4_completed') and result.get('draft_text')),
                     unprocessed_count=len(result.get('unprocessed_ranges',[])))
                 item['status']='failed' if item['exit_code'] not in (0,2) else result.get('status','missing_result')
-                if result.get('directory_text'):
-                    write_atomic(output/'directories'/f"{item['sample']}.md",result['directory_text'])
-                elif item['has_normal_output']:
-                    write_atomic(output/'directories'/f"{item['sample']}.md",result['draft_text'])
-                if result.get('draft_text') and not result.get('directory_text'):
-                    write_atomic(output/'drafts'/f"{item['sample']}.md",result['draft_text'])
+                text=result.get('directory_text') or result.get('draft_text')
+                if text:
+                    backbone=exports/'backbone.md'
+                    markdown=backbone.read_text(encoding='utf-8') if backbone.is_file() else text
+                    if item['has_final_directory'] or item['has_normal_output']:
+                        write_atomic(output/'directories'/f"{item['sample']}.md",markdown)
+                    if item['has_draft'] and not item['has_final_directory']:
+                        write_atomic(output/'drafts'/f"{item['sample']}.md",markdown)
+                    numbered=exports/'directory.txt'
+                    if numbered.is_file():
+                        write_atomic(output/'numbered'/f"{item['sample']}.txt",numbered.read_text(encoding='utf-8'))
                 item['reading_hashes_unchanged']=all(digest(Path(item['reading'])/name)==sha
                     for name,sha in item['reading_hashes'].items())
             except asyncio.CancelledError:

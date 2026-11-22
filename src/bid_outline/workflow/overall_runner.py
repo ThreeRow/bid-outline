@@ -20,9 +20,9 @@ from .adaptive_text import AdaptiveText
 from .collaborative_runner import CollaborativeRunner
 from .common import identity, now
 from .extraction import Extraction
-from .framework_support import bound_formats, clean_scope, format_basis, repair_format, role
+from .framework_support import bound_formats, clean_scope, excluded_scope_paths, format_basis, repair_format, role
 from .stage4_evidence import anchored_records, conditional_limits, missing_proofs, proof_requirements, source_units, supplement
-from . import stage4_dimensions
+from . import final_scope, stage4_dimensions
 from .whole_adoption import merge_whole
 
 
@@ -201,6 +201,7 @@ class OverallRunner(CollaborativeRunner):
         tree = parse(current['text'], allow_flat=True)
         bindings = bound_formats(tree.roots, self.formats())
         roots, automatic = clean_scope(tree.roots, bindings)
+        bindings = bound_formats(roots, self.formats())
         targets = [(i, node) for i, node in enumerate(roots) if role(node.title) == 'ambiguous' and
                    not any(tuple(r['path']) == (node.title,) for r in bindings)]
         body = '\n\n'.join(f'本次序号{i}：\n{render([node])}' for i, (_, node) in enumerate(targets, 1))
@@ -235,14 +236,14 @@ class OverallRunner(CollaborativeRunner):
         applied = list(automatic)
         for i, node in enumerate(roots):
             action, title = actions.get(i, ('保留', None))
-            has_evidence = any(node.title in r['path'] for r in bindings) or any(
+            has_evidence = any(r['path'][0] == node.title for r in bindings) or any(
                 role(n.title) in {'technical', 'form', 'technical_container'} for _, n in paths(node.children))
             if action == '剔除' and has_evidence:
                 pending.append({'path': [node.title], 'reason': '有技术或指定格式依据，不能删除整支'})
                 action = '保留'
-            if i in actions:
-                applied.append({'path': [node.title], 'action': action, 'new_title': title, 'actor': 'model'})
+            original_title = node.title
             if action == '剔除':
+                applied.append({'path': [original_title], 'action': action, 'actor': 'model'})
                 continue
             if action == '改名' and title != node.title:
                 old = [n for n in old_roots if n['title'] == node.title]
@@ -253,6 +254,8 @@ class OverallRunner(CollaborativeRunner):
                 if len(old) == 1:
                     renames[old[0]['node_id']] = title
                 node.title = title
+            if i in actions:
+                applied.append({'path': [original_title], 'action': action, 'new_title': title, 'actor': 'model'})
             output.append(node)
         item = self.adaptive.save(render(output), self.refs([current, result]), scope_actions=applied, scope_pending=pending)
         self.state['technical'] = self.adopt(item, 'technical', allow_flat=True, allow_empty=True, renames=renames)
@@ -357,19 +360,21 @@ class OverallRunner(CollaborativeRunner):
                     pending.extendleft(reversed(smaller))
                     continue
                 label = {'G06-B': 'B完整目录展开', 'G07-C': 'C完整目录补充', 'G07-C-INIT': 'C初始目录起草'}[task]
-                result = await self.attempt(task, request, self.refs([current, part]), label)
+                old = parse(current['text'], allow_flat=True).roots if current else []
+                mappings = self.correspondences(old)
+                b_proofs = proof_requirements(old, self.sources('B'), mappings)
+                result = await self.attempt(task, request, self.refs([current, part]), label,
+                    **({'current_tree': current, 'known_proofs': b_proofs} if task in {'G06-B', 'G07-C'} else {}))
                 record = {'category': category, 'task_type': task, 'input_artifact_id': part['artifact_id'],
                     'before_version': current.get('directory_version_artifact_id') if current else None,
                     'output_artifact_id': result['artifact_id'] if result else None, 'status': 'failed'}
                 if result and not result.get('no_content'):
                     try:
-                        old = parse(current['text'], allow_flat=True).roots if current else []
                         candidate = parse(result['text'], allow_flat=True)
                         if candidate.status != 'parse':
                             raise TaskExecutionError('完整候选结构仍不明确')
                         candidate_roots = candidate.roots
-                        mappings = self.correspondences(old)
-                        proofs = proof_requirements(old, self.sources('B'), mappings)
+                        proofs = b_proofs
                         bound = {(p['object'], p['proof'], tuple(p['source']['element_ids']), p['source'].get('row'))
                                  for p in proofs if p['path']}
                         for proof in proof_requirements(candidate_roots, self.sources('B'), mappings):
@@ -380,8 +385,10 @@ class OverallRunner(CollaborativeRunner):
                         effective, actions = merge_whole(old, candidate_roots,
                             correspondences=mappings, proofs=proofs,
                             conditional=conditional_limits(linked) if category == 'C' else (),
-                            removed_scope=[a['path'] for a in self.state.get('scope_actions', []) if a['action'] == '剔除'])
+                            removed_scope=excluded_scope_paths(self.state.get('scope_actions', [])))
                         before = render(old)
+                        if result.get('unplaced_titles'):
+                            actions['pending'].append({'titles': result['unplaced_titles'], 'reason': '平排候选中缺少可核实的归属'})
                         if actions['pending']:
                             self.issues.extend({'kind': 'whole_update_pending', 'task_type': task,
                                 'candidate': result['artifact_id'], **entry} for entry in actions['pending'])
@@ -422,14 +429,90 @@ class OverallRunner(CollaborativeRunner):
     async def draft(self):
         await self.generate('C')
 
+    def edit_directory(self, current, stage, edits, evidence):
+        if not edits:
+            return current
+        version = current['directory_version_artifact_id']
+        aid = self.artifacts.put('directory_program_plan', {'stage': stage, 'edits': edits},
+                                 parents=list(dict.fromkeys(self.refs([current, evidence]))))
+        decision = self.history.edit('main', identity('overall_', [stage, aid]), aid,
+                                     expected_parent=version, edits=edits)
+        self.tree_decisions.append(decision)
+        version = decision['version_artifact_id']
+        return self.adaptive.save(self.history.render_version(version), [aid, version],
+                                  directory_version_artifact_id=version,
+                                  directory_decision_artifact_id=decision['decision_artifact_id'])
+
+    async def finalize_scope(self, current):
+        version = current['directory_version_artifact_id']
+        nodes = self.artifacts.get(version)['nodes']
+        roots = parse(current['text'], allow_flat=True).roots
+        sources = {cat: self.sources(cat) for cat in 'ABC'}
+        correspondences = self.correspondences(roots)
+        edits, candidates, pending = final_scope.inspect(nodes, roots, sources, correspondences)
+        enabled = final_scope.approved()
+        replies, judgments = [], {}
+        if enabled and candidates:
+            entries = [(i, candidate) for i, candidate in enumerate(candidates, 1) if candidate['records']]
+            def fits(group):
+                return self.fits(final_scope.TASK, final_scope.material(group))
+            used = 0
+            for group in pack_items(entries, fits):
+                if used >= final_scope.MAX_BATCHES:
+                    break
+                if not fits(group):
+                    continue
+                used += 1
+                reply = await self.attempt(final_scope.TASK, final_scope.material(group),
+                    list(dict.fromkeys(self.refs([current, group]))), '判断末端待定范围')
+                if reply:
+                    replies.append(reply['artifact_id'])
+                    judgments.update(final_scope.parse_judgments(reply['text'], group))
+            if judgments:
+                edits, _, pending = final_scope.inspect(nodes, roots, sources, correspondences, judgments)
+        result = self.edit_directory(current, 'final_scope', edits, [sources, replies])
+        self.state['final_scope'] = {'input_version': version, 'output_version': result['directory_version_artifact_id'],
+            'model_status': 'enabled' if enabled else 'pending_prompt_approval', 'replies': replies,
+            'judgments': judgments, 'edits': edits, 'pending': pending, 'candidates': candidates}
+        return result
+
     async def directory(self):
         current = self.state['draft']
         if not current or not current.get('directory_version_artifact_id'):
             return
         initial = current['directory_version_artifact_id']
+        initial_roots = parse(current['text'], allow_flat=True).roots
+        old_aliases = self.correspondences(initial_roots)
+        old_paths = {None: ()}
+        for node in self.artifacts.get(initial)['nodes']:
+            old_paths[node['node_id']] = (*old_paths[node['parent_id']], node['title'])
+        current = await self.finalize_scope(current)
         roots = parse(current['text'], allow_flat=True).roots
-        targets = stage4_dimensions.targets(roots, self.sources('B'), self.correspondences(roots))
-        entries = [(i, path, target) for i, (path, target) in enumerate(targets.items(), 1)]
+        version_nodes = self.artifacts.get(current['directory_version_artifact_id'])['nodes']
+        parent_paths = {None: ()}
+        by_path = {}
+        hidden = set()
+        for node in version_nodes:
+            node_id, parent = node['node_id'], node['parent_id']
+            path = parent_paths[node_id] = (*parent_paths[parent], node['title'])
+            by_path.setdefault(path, []).append(node_id)
+            if node.get('hide_in_directory') or parent in hidden:
+                hidden.add(node_id)
+        material_nodes = hidden | {n['node_id'] for n in version_nodes if n.get('material_requirement')}
+        aliases = self.correspondences(roots)
+        ids_by_old_path = {}
+        for node_id, path in old_paths.items():
+            ids_by_old_path.setdefault(path, []).append(node_id)
+        for entry in old_aliases:
+            original_ids = ids_by_old_path.get(tuple(entry['a_path']), [])
+            if len(original_ids) == 1 and (path := parent_paths.get(original_ids[0])) and len(by_path[path]) == 1:
+                rebased = {**entry, 'a_path': list(path)}
+                if rebased not in aliases:
+                    aliases.append(rebased)
+        targets = stage4_dimensions.targets(roots, self.sources('B'), aliases)
+        entries = [(i, path, target) for i, (path, target) in enumerate(
+            ((path, target) for path, target in targets.items()
+             if len(by_path.get(path, [])) == 1 and by_path[path][0] not in material_nodes), 1)]
         enabled = stage4_dimensions.approved()
         self.state['dimension_status'] = 'no_eligible_objects' if not entries else 'pending_prompt_approval'
         decisions, additions = [], []
@@ -454,8 +537,15 @@ class OverallRunner(CollaborativeRunner):
                 x.get('kind') == 'dimension_pending' for x in self.issues) else 'incomplete'
         self.state['dimension_decisions'] = decisions
         if additions:
-            update = self.adaptive.save(render(roots), self.refs([current, decisions]), dimensions=additions)
-            current = self.adopt(update, 'directory', allow_flat=True)
+            grouped = {}
+            for addition in additions:
+                path = addition['path']
+                node_id = by_path[path[:-1]][0]
+                grouped.setdefault(node_id, []).append({'title': path[-1], 'dimension': addition})
+            current = self.edit_directory(current, 'directory_dimensions',
+                [{'node_id': node_id, 'action': 'append', 'nodes': items} for node_id, items in grouped.items()], decisions)
+        notes = final_scope.presentation_edits(self.artifacts.get(current['directory_version_artifact_id'])['nodes'])
+        current = self.edit_directory(current, 'directory_presentation', notes, [])
         self.state['presented'] = current
         version = current['directory_version_artifact_id']
         write_atomic(self.run_dir / 'stages/initial_directory.txt', self.history.render_version(initial))
@@ -517,7 +607,8 @@ class OverallRunner(CollaborativeRunner):
             'stage_import_id': import_id, 'status': 'running', 'stage': 'location',
             'started_at': previous['started_at'] if previous else now(), 'semantic_quality': 'not_evaluated',
                 'prompt_status': 'stage4_base_authorized',
-                'g08_prompt_status': 'approved' if stage4_dimensions.approved() else 'pending_user_approval'}
+                'g08_prompt_status': 'approved' if stage4_dimensions.approved() else 'pending_user_approval',
+                'final_scope_prompt_status': 'approved' if final_scope.approved() else 'pending_user_approval'}
         self.save_manifest()
         self.history = DirectoryHistory(self.repository, self.artifacts)
         self.adaptive = AdaptiveText(self)
@@ -576,13 +667,14 @@ class OverallRunner(CollaborativeRunner):
                     provenance=self.manifest, parents=dependencies))
             current = next((self.state.get(k) for k in ('presented', 'draft', 'expanded', 'technical', 'framework') if self.state.get(k)), None)
             status = 'incomplete' if self.unprocessed else 'completed_with_issues' if self.issues else 'completed'
+            presentation_tasks = {'G08', final_scope.TASK}
             analysis_failed = any(x.get('processing_failed') or x.get('blocked')
                 for values in self.state['analyses'].values() for x in values)
             stage4_completed = bool(target >= OVERALL_STAGES.index('draft') and self.state.get('draft')
                 and self.state['draft']['text'].strip() and not analysis_failed
                 and self.state.get('c_generation_route', {}).get('route') != 'c_fallback'
-                and not any(str(x.get('task_type', '')).startswith(('G', 'R')) and x.get('task_type') != 'G08' for x in self.unprocessed)
-                and sum(x.get('task_type') != 'G08' for x in self.unprocessed) ==
+                and not any(str(x.get('task_type', '')).startswith(('G', 'R')) and x.get('task_type') not in presentation_tasks for x in self.unprocessed)
+                and sum(x.get('task_type') not in presentation_tasks for x in self.unprocessed) ==
                 self.state.get('generation_errors_start', len(self.unprocessed)))
             result = {'flow_version': FLOW_VERSION, 'status': status, 'stop_after': self.config.stop_after,
                 'stage4_completed': stage4_completed,

@@ -1,6 +1,6 @@
 # 代码导引：模块、文件与运行流转
 
-当前 `main` 是阶段四增量版历史检查点，默认采用 `overall-directory-2`。详见[阶段四增量实现](stage4_additive_implementation.md)。下文保留原阶段四基线和历史代码导引；阅读、组织及详细分析的原有职责仍适用。
+当前 `main` 是阶段四增量版历史检查点，默认采用 `overall-directory-2`。详见[阶段四增量实现](stage4_additive_implementation.md)。`OverallRunner.directory` 在完整草稿后运行 `workflow/final_scope.py`，通过 `DirectoryHistory.edit` 按节点 ID 保存末端清理和材料标记，再进行 G08 及呈现；详见[末端范围辅助 Prompt 审阅稿](prompt_review/stage4_final_scope.md)。下文保留原阶段四基线和历史代码导引；阅读、组织及详细分析的原有职责仍适用。
 
 核对日期：2026-11-16；本工作区为基于0.16.0的0.19.0.dev4，默认WorkflowRunner为OverallRunner，flow为overall-directory-1。已实现两阶段结构修复及阶段2—4；directory终点输出初步目录，尚未实现review、修订及末端评价维度添加。真实语义质量尚未验收。
 

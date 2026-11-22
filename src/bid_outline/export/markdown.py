@@ -49,6 +49,8 @@ def export_result(result: dict, output: Path) -> dict[str, str]:
         if result.get('state'):
             files['stage_state.json'] = json.dumps(result['state'], ensure_ascii=False, indent=2) + '\n'
             files['scope_actions.json'] = json.dumps(result['state'].get('scope_actions', []), ensure_ascii=False, indent=2) + '\n'
+            if 'final_scope' in result['state']:
+                files['final_scope.json'] = json.dumps(result['state']['final_scope'], ensure_ascii=False, indent=2) + '\n'
             for category, items in result['state'].get('analyses', {}).items():
                 files[f'analysis/{category}.md'] = '\n\n'.join(x['text'] for x in items)
                 files[f'analysis/{category}.json'] = json.dumps(items, ensure_ascii=False, indent=2) + '\n'

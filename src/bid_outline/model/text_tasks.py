@@ -12,6 +12,7 @@ TASKS = {
     'G07-C': ('按技术分析补充完整目录', '07_whole_supplement'),
     'G07-C-INIT': ('按技术分析形成初始目录', '07_whole_supplement'),
     'G08': ('选择有原文依据的主观评价维度', '08_dimensions'),
+    'G09-SCOPE': ('核对末端待定技术范围', '08_dimensions'),
     'R01': ('目录章节结构分析', '00_structure_repair'),
     'R02': ('根据结构分析恢复目录', '00_structure_repair'),
     'E01': ('目录辅助定位', '00_location'),

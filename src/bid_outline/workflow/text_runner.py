@@ -68,11 +68,11 @@ class TextWorkflowRunner:
         write_atomic(self.run_dir / 'stages' / (task_id + '.md'), result['text'])
         return item
 
-    async def attempt(self, task, material, parents, name):
+    async def attempt(self, task, material, parents, name, **call_options):
         self.manifest['stage'] = task
         self.save_manifest()
         try:
-            return await self.call(task, material, parents, name)
+            return await self.call(task, material, parents, name, **call_options)
         except TaskExecutionError as exc:
             self.unprocessed.append({'task_type': task, 'scope': name, 'parents': parents,
                                      'error': f'{type(exc).__name__}: {exc}'})

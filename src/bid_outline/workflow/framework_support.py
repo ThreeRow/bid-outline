@@ -7,12 +7,16 @@ from bid_outline.model.directory_labels import fields, label_key, semantic_key
 from bid_outline.model.text_directory import Heading, parse, paths
 
 
-SHELL = re.compile(r'(?:(?:投标文件|响应文件|技术标|技术部分)?目录|附件)')
+SHELL = re.compile(r'(?:(?:投标文件|响应文件|技术标|技术部分|技术文件)?目录|附件)')
+DOCUMENT_ROOT = re.compile(r'(?:[\u4e00-\u9fff]{2,20}(?:政府)?采购)?(?:投标文件|(?:竞争性磋商|竞争性谈判|询价)?响应文件)(?:\((?:技术商务|商务技术|技术)部分\))?|投标文件的?组成')
+ANNEX_LABEL = re.compile(r'^附件[一二三四五六七八九十百]+[、.:：]\s*')
 CONTAINER = re.compile(r'技术(?:标部分|标文件|部分|标|文件|响应文件)')
 NONTECH = re.compile(r'投标函|响应函|开标(?:\(报价\))?一览表|(?:投标|响应)?(?:分项|明细)?报价(?:明细|一览)?表|'
     r'工程量清单报价表|投标保证金|(?:普通|一般)?资格证明(?:文件)?|营业执照|'
     r'(?:法人|法定代表人)(?:\(或单位负责人\))?授权书|商务(?:要求|条款|条件)?(?:响应及偏离|响应|偏离)表|'
-    r'信用中国(?:网站截图)?|合同文本|投标人须知(?:前附表)?')
+    r'信用中国(?:网站截图)?|合同文本|投标人须知(?:前附表)?|投标申请及声明|磋商申请及声明|'
+    r'资格(?:性)?审查(?:内容|资料|文件)|价格扣除证明文件|无重大违法记录声明|中小企业声明函|'
+    r'法定代表人授权委托书|(?:评审|评分)索引表|(?:投标|响应)文件主要目录')
 FORM = re.compile(r'(?:技术[^、，；]{0,20}(?:偏离|响应|对照)表|设备配置清单|供货一览表|标的[^、，；]{0,10}一览表)(?:\(不含报价\))?')
 TECH = re.compile(r'技术|实施|施工|验收|培训|设备|售后|运维|配置|测试|交付|部署|项目(?:经理|团队|人员|配备)|检测|履约|联调|优于采购需求')
 MIXED = re.compile(r'基本文件|商务|资格|资信|信用|合同|报价|开标|保证金|须知')
@@ -21,7 +25,7 @@ NUMBERED = re.compile(r'^\s*(?:[一二三四五六七八九十百]+[、．.]|[�
 
 
 def role(title):
-    key = label_key(title)
+    key = ANNEX_LABEL.sub('', label_key(title))
     if SHELL.fullmatch(key) and not fields(title).get('attachment_number'):
         return 'shell'
     if CONTAINER.fullmatch(key):
@@ -67,7 +71,25 @@ def format_basis(organized, originals):
             if m := re.fullmatch(r'([A-Za-z])(\d+)[、．.]\s*(.+)', line.strip()):
                 by_section[tuple(source['source']['section_path'])].append((m[1], int(m[2]), title, source['source']['element_ids']))
         if sum(bool(NUMBERED.match(line)) for line in text.splitlines()) >= 2:
-            inventories.append((text, source['source']['element_ids']))
+            inventories.append((text, source['source']['element_ids'], None))
+        # A mandatory list embedded in a form can enumerate peer headings.
+        # A fresh 1..N run ends at the first non-list line; ordinary numbered
+        # prose elsewhere in the same form does not establish directory edges.
+        raw_lines = text.splitlines()
+        for i, raw in enumerate(raw_lines):
+            if not re.search(r'(?:投标|响应)文件的技术部分中?(?:必须|应当|应)包括的内容|技术(?:标|文件|部分)(?:中)?(?:必须|应当|应)包括(?:的内容)?', raw):
+                continue
+            start = i + 1
+            while start < len(raw_lines) and (not raw_lines[start].strip() or raw_lines[start].strip() in {'说明与要求：', '编列内容：'}):
+                start += 1
+            titles = []
+            for line in raw_lines[start:]:
+                row = re.fullmatch(r'\s*(\d+)[.、．)）]\s*([^。；;：:\n]{2,80})', line)
+                if not row or int(row[1]) != len(titles) + 1:
+                    break
+                titles.append(row[2].strip())
+            if len(titles) >= 2:
+                inventories.append(('\n'.join(titles), source['source']['element_ids'], 'explicit_peers'))
     for section, listed in by_section.items():
         container = NUMBERED.sub('', section[-1]) if section else ''
         if role(container) == 'technical_container' and len(listed) >= 2 and len({letter for letter, _, _, _ in listed}) == 1:
@@ -76,12 +98,12 @@ def format_basis(organized, originals):
             rows = list(dict.fromkeys((i, t) for _, i, t, _ in listed))
             if [i for i, _ in rows] == list(range(1, len(rows) + 1)):
                 inventories.insert(0, ('\n'.join([container, *(f'  {t}' for _, t in rows)]),
-                                       list(dict.fromkeys(e for _, _, _, ids in listed for e in ids))))
+                                       list(dict.fromkeys(e for _, _, _, ids in listed for e in ids)), 'section_list'))
     if len(toc) >= 2:
-        inventories.append(('\n'.join(title for title, _ in toc), list(dict.fromkeys(e for _, ids in toc for e in ids))))
-    inventories.extend((item['text'], [item['artifact_id']]) for item in organized)
+        inventories.append(('\n'.join(title for title, _ in toc), list(dict.fromkeys(e for _, ids in toc for e in ids)), None))
+    inventories.extend((item['text'], [item['artifact_id']], None) for item in organized)
     result = []
-    for text, basis in inventories:
+    for text, basis, structure in inventories:
         tree = parse(text, allow_flat=True)
         if tree.status != 'parse':
             continue
@@ -89,12 +111,14 @@ def format_basis(organized, originals):
         for path, _ in wrapped(tree.roots):
             title = path[-1]
             kind = role(title)
-            if kind not in {'technical', 'form', 'technical_container'} and not any(
+            if not structure and kind not in {'technical', 'form', 'technical_container'} and not any(
                     role(part) == 'technical_container' for part in path[:-1]):
                 continue
             if kind == 'nontechnical':
                 continue
             hits = [line for line in lines[label_key(title)] if matches(line['title'], title)]
+            if structure == 'explicit_peers' or (structure and len(path) > 1):
+                hits = [line for line in hits if set(line['element_ids']).intersection(basis)]
             attachment = fields(title).get('attachment_number')
             indexed = [t for t, _ in toc if fields(t).get('attachment_number') == attachment]
             if attachment and indexed and not any(matches(t, title) for t in indexed):
@@ -111,13 +135,63 @@ def format_basis(organized, originals):
             # A generated parent by itself is not format evidence for its children.
             if path[:-1] and not any(tuple(map(label_key, r['path'])) == tuple(map(label_key, path[:-1])) for r in local):
                 continue
-            local.append({'path': path, 'title': hits[0]['title'], 'sources': hits, 'basis': basis})
+            local.append({'path': path, 'title': hits[0]['title'], 'sources': hits, 'basis': basis,
+                          'structure': structure})
         result.append(local)
-    return result
+    strong = [r for group in result for r in group if r['structure']]
+    return [[r for r in group if r['structure'] or not any(
+        semantic_key(r['title']) == semantic_key(s['title']) and r['path'] != s['path'] and
+        any(set(hit['element_ids']).intersection(s['basis']) for hit in r['sources']) for s in strong)] for group in result]
+
+
+def restore_source_positions(roots, inventories):
+    """Only invert a flattened child or a peer misread as its sibling's child."""
+    changes = []
+    strong = [r for group in inventories for r in group if r.get('structure')]
+    for record in sorted(strong, key=lambda r: len(r['path'])):
+        wanted = tuple(record['path'])
+        conflicting = {tuple(map(semantic_key, r['path'])) for group in inventories for r in group
+                       if matches(r['title'], record['title'])}
+        if len(conflicting) != 1:
+            continue
+        positions = list(wrapped(roots))
+        same = [(path, node) for path, node in positions if semantic_key(node.title) == semantic_key(record['title'])]
+        parents = [node for path, node in positions if tuple(map(semantic_key, path)) == tuple(map(semantic_key, wanted[:-1]))]
+        if len(same) != 1 or (wanted[:-1] and len(parents) != 1):
+            continue
+        old, node = same[0]
+        if tuple(map(semantic_key, old)) == tuple(map(semantic_key, wanted)):
+            continue
+        if record['structure'] == 'section_list':
+            if len(wanted) < 2 or tuple(map(semantic_key, old[:-1])) != tuple(map(semantic_key, wanted[:-2])):
+                continue
+        elif len(old) != 2 or not any(r['structure'] == 'explicit_peers' and r['basis'] == record['basis']
+                                    and matches(old[0], r['title']) for r in strong):
+            continue
+        def owner(group, target_node):
+            for child in group:
+                if child is target_node:
+                    return group
+                found = owner(child.children, target_node)
+                if found is not None:
+                    return found
+            return None
+        peer = [n for path, n in positions if len(path) == 1 and semantic_key(path[0]) == semantic_key(old[0])]
+        if not parents and len(peer) != 1:
+            continue
+        # Keep any physical display wrapper until scope cleanup.
+        target = parents[0].children if parents else owner(roots, peer[0])
+        if any(matches(child.title, node.title) for child in target):
+            continue
+        group = owner(roots, node)
+        group[:] = [child for child in group if child is not node]
+        target.append(node)
+        changes.append({'action': 'restore_parent', 'before': old, 'after': wanted, 'record': record})
+    return changes
 
 
 def repair_format(roots, inventories):
-    changes, pending = [], []
+    changes, pending = restore_source_positions(roots, inventories), []
     groups = defaultdict(list)
     for inventory in inventories:
         local = defaultdict(list)
@@ -167,7 +241,10 @@ def repair_format(roots, inventories):
                     changes.append({'action': 'restore_title', 'before': node.title, 'record': record})
                     node.title = title
                 continue
-            if any(matches(n.title, title) for _, n in paths(roots)):
+            logical = [p for p, n in wrapped(roots) if matches(n.title, title)]
+            if len(logical) == 1 and tuple(map(label_key, logical[0][:-1])) == parent:
+                continue  # The path is correct once its display-only wrapper is removed.
+            if logical:
                 pending.append({'path': list(record['path']), 'reason': 'A 栏目同名或位置不明'})
                 continue
             left = next((find(r) for r in reversed(ordered[:i]) if find(r)), None)
@@ -205,13 +282,30 @@ def clean_scope(roots, bindings):
         for node in nodes:
             path = (*parent, node.title)
             kind = role(node.title)
+            within_document = any(DOCUMENT_ROOT.fullmatch(label_key(part)) for part in parent)
+            purpose = re.sub(r'\((?:格式)?见附件[\d一二三四五六七八九十-]+\)$', '', ANNEX_LABEL.sub('', label_key(node.title)))
+            # Exact administrative labels only; a mention of '资格' or '报价'
+            # inside a technical deliverable is not enough to prune it.
+            administrative = within_document and bool(re.fullmatch(
+                r'资格性和符合性检查响应对照?表|投标承诺函|具备履行合同所必需的设备和专业技术能力的声明(?:格式及证明材料)?', purpose))
+            if within_document and (administrative or NONTECH.fullmatch(purpose)) and path not in protected and not any(
+                    guarded(n, (*path, n.title)) for n in node.children):
+                actions.append({'path': list(path), 'action': '剔除', 'actor': 'program', 'reason': '全文格式中的通用手续'})
+                continue
             if kind == 'nontechnical' and not guarded(node, path):
                 actions.append({'path': list(path), 'action': '剔除', 'actor': 'program'})
                 continue
             children = node.children if kind == 'form' else list(walk(node.children, path))
-            if kind == 'shell' and path not in protected:
-                actions.append({'path': list(path), 'action': '提升子项', 'actor': 'program'})
-                yield from children
+            document_shell = not parent and bool(children) and DOCUMENT_ROOT.fullmatch(label_key(node.title))
+            list_shell = within_document and purpose in {'基本目录', '主要目录'}
+            if (kind == 'shell' or document_shell or list_shell) and path not in protected:
+                outside = {semantic_key(other.title) for other in nodes if other is not node}
+                keys = [semantic_key(child.title) for child in children]
+                if not outside.intersection(keys) and len(keys) == len(set(keys)):
+                    actions.append({'path': list(path), 'action': '提升子项', 'actor': 'program'})
+                    yield from children
+                    continue
+                yield replace(node, children=children)
             else:
                 yield replace(node, children=children)
     def visible(nodes):
@@ -223,3 +317,17 @@ def clean_scope(roots, bindings):
             else:
                 yield node
     return list(visible(walk(roots))), actions
+
+
+def excluded_scope_paths(actions):
+    """Project removals through later wrapper lifts and root renames."""
+    removed = []
+    for action in actions:
+        path = tuple(action['path'])
+        if action['action'] == '剔除':
+            removed.append(path)
+        elif action['action'] in {'提升子项', '改名'}:
+            replacement = path[:-1] if action['action'] == '提升子项' else (*path[:-1], action['new_title'])
+            removed.extend(p for old in tuple(removed) if old[:len(path)] == path
+                           and (p := (*replacement, *old[len(path):])) != old)
+    return removed

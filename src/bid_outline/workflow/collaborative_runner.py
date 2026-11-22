@@ -16,12 +16,14 @@ from bid_outline.storage.stages import StageArchive, LEGACY_STAGES as STAGES
 from bid_outline.storage.runtime_source import capture_source
 from bid_outline.storage.directory_history import DirectoryHistory
 from bid_outline.model.budget import TaskExecutionError
+from bid_outline.model.directory_labels import semantic_key
+from bid_outline.model.text_directory import Heading, parse, paths, render
 
 FLOW_VERSION = 'collaborative-directory-7'
 
 
 class CollaborativeRunner(TextWorkflowRunner):
-    async def call(self, task, material, parents, name):
+    async def call(self, task, material, parents, name, *, current_tree=None, known_proofs=()):
         item = await super().call(task, material, parents, name)
         if task in {'G01', 'G02', 'G06-B', 'G07-C', 'G07-C-INIT', 'N01-A', 'N02-A', 'N02-B', 'N03', 'N04', 'N05',
                     'E03-A', 'E03-D', 'F01', 'F02', 'F03', 'F04'}:
@@ -30,6 +32,8 @@ class CollaborativeRunner(TextWorkflowRunner):
                                       allow_flat=task in {'G01', 'G02', 'G07-C-INIT'})
             item['directory_decision_artifact_id'] = decision['decision_artifact_id']
             item['directory_version_artifact_id'] = decision.get('version_artifact_id')
+            reference = ('本次已有目录（保持其已有标题与层级）：\n' + current_tree['text']) if current_tree else ''
+            reference_parents = [current_tree['artifact_id']] if current_tree else []
             if decision.get('repair_attempts'):
                 if decision['status'] == 'adopted':
                     aid = decision['repair_artifact_id']
@@ -38,12 +42,12 @@ class CollaborativeRunner(TextWorkflowRunner):
             elif decision['status'] == 'repair_required':
                 diagnostic = '\n'.join(d['message'] for d in decision['parse']['diagnostics'])
                 analysis = await self.attempt('R01', TextMaterial(item['text'],
-                    '待分析的原始目录；本次处理范围与原任务一致。\n程序发现的结构疑点：\n' + diagnostic),
-                    [item['artifact_id']], '目录结构分析：' + name)
+                    '待分析的原始目录；本次处理范围与原任务一致。\n程序发现的结构疑点：\n' + diagnostic,
+                    supplement=reference), [item['artifact_id'], *reference_parents], '目录结构分析：' + name)
                 if analysis and analysis['text'].strip() not in {'无', '无法判断'}:
                     restored = await self.attempt('R02', TextMaterial(
-                        '原始目录结果：\n' + item['text'] + '\n\n章节结构分析：\n' + analysis['text']),
-                        [item['artifact_id'], analysis['artifact_id']], '根据分析恢复目录：' + name)
+                        '原始目录结果：\n' + item['text'] + '\n\n章节结构分析：\n' + analysis['text'], supplement=reference),
+                        [item['artifact_id'], analysis['artifact_id'], *reference_parents], '根据分析恢复目录：' + name)
                     if restored:
                         decision = history.apply_repair(decision['update_id'], restored['artifact_id'])
                         item['directory_decision_artifact_id'] = decision['decision_artifact_id']
@@ -54,8 +58,42 @@ class CollaborativeRunner(TextWorkflowRunner):
                                 'original_artifact_id': item['artifact_id'],
                                 'structure_analysis_artifact_id': analysis['artifact_id']}
             if not item.get('no_content') and decision['status'] != 'adopted':
+                if current_tree and any(d['code'] == 'missing_hierarchy' for d in
+                                        decision.get('original_parse', decision['parse'])['diagnostics']):
+                    partial = self.recover_flat_proofs(item, current_tree, known_proofs)
+                    if partial:
+                        return partial
                 raise TaskExecutionError('目录未采用：' + decision['status'] + '；原答与两阶段结构修复调用已留档')
         return item
+
+    def recover_flat_proofs(self, item, current, proofs):
+        """Recover only original titles with a unique source-bound existing owner."""
+        proposal = parse(item['text'], allow_flat=True)
+        if proposal.status != 'parse' or any(n.children for n in proposal.roots):
+            return None
+        tree = parse(current['text'], allow_flat=True)
+        positions = list(paths(tree.roots))
+        old_keys = {semantic_key(n.title) for _, n in positions}
+        unplaced, recovered = [], []
+        for n in proposal.roots:
+            key = semantic_key(n.title)
+            owners = {tuple(p['path']) for p in proofs if p['path'] and semantic_key(p['proof']) == key}
+            if key in old_keys:
+                continue
+            targets = [(p, node) for p, node in positions if p in owners]
+            if len(owners) == len(targets) == 1 and sum(semantic_key(x.title) == key for x in proposal.roots) == 1:
+                path, target = targets[0]
+                target.children.append(Heading(n.title))
+                recovered.append({'path': [*path, n.title], 'sources': [p['source'] for p in proofs
+                                  if p['path'] and tuple(p['path']) == path and semantic_key(p['proof']) == key]})
+            else:
+                unplaced.append(n.title)
+        if not recovered:
+            return None
+        data = {'text': render(tree.roots), 'unplaced_titles': unplaced, 'recovered_titles': recovered}
+        aid = self.artifacts.put('text_fragment', data, parents=[item['artifact_id'], current['artifact_id'],
+                                 item['directory_decision_artifact_id']])
+        return {**item, **data, 'artifact_id': aid, 'original_artifact_id': item['artifact_id']}
 
     async def organize(self, located, parent):
         # The locator already owns one complete, non-overlapping section block.

@@ -1,6 +1,6 @@
 from bid_outline.model.directory_labels import fields
 from bid_outline.model.text_directory import parse, paths, render
-from bid_outline.workflow.framework_support import bound_formats, clean_scope, format_basis, repair_format
+from bid_outline.workflow.framework_support import bound_formats, clean_scope, excluded_scope_paths, format_basis, repair_format
 from bid_outline.workflow.stage4_dimensions import apply_choices, material, targets
 from bid_outline.workflow.stage4_evidence import anchored_records, conditional_limits, missing_proofs, proof_requirements, supplement
 from bid_outline.workflow.whole_adoption import merge_whole
@@ -46,6 +46,40 @@ def test_scope_preserves_technical_descendants_and_does_not_guess_wrong_parent()
     different = nodes('交付技术方案\n  验收\n部署技术方案\n  技术响应表')
     changes, pending = repair_format(different, wanted)
     assert not changes and pending
+
+
+def test_explicit_format_list_moves_existing_subtree_without_copying_it():
+    section = ['二、技术文件']
+    raw = [source(section[0], section, 'p'), source('T1、总体实施方案', section, 'a'),
+           source('T2、服务承诺', section, 'b')]
+    basis = format_basis([{'text': '技术文件\n总体实施方案\n服务承诺', 'artifact_id': 'a'}], raw)
+    roots = nodes('技术文件\n服务承诺\n总体实施方案\n  原有联调义务')
+    changes, pending = repair_format(roots, basis)
+    assert not pending and sum(c['action'] == 'restore_parent' for c in changes) == 2
+    assert render(roots) == '技术文件\n  总体实施方案\n    原有联调义务\n  服务承诺'
+    assert repair_format(roots, basis) == ([], [])
+    ambiguous = nodes('技术文件\n总体实施方案\n包二\n  总体实施方案')
+    changes, pending = repair_format(ambiguous, basis)
+    assert pending and all(c['action'] != 'restore_parent' for c in changes)
+
+
+def test_mandatory_peer_list_does_not_make_one_peer_the_parent():
+    raw = [source('投标文件的技术部分中必须包括的内容\n说明与要求：\n1. 概述\n2. 实施方案\n3. 产品介绍', ident='row')]
+    organized = [{'text': '实施方案\n  概述\n  产品介绍', 'artifact_id': 'a'}]
+    roots = nodes('实施方案\n  概述\n  产品介绍\n    设备清单\n  运维规划')
+    changes, pending = repair_format(roots, format_basis(organized, raw))
+    assert not pending and sum(c['action'] == 'restore_parent' for c in changes) == 2
+    assert render(roots) == '概述\n实施方案\n  运维规划\n产品介绍\n  设备清单'
+
+
+def test_document_shell_lift_keeps_technical_branch_and_rebases_removals():
+    roots = nodes('竞争性谈判响应文件\n  附件三、开标一览表\n  服务方案\n    验收计划\n  技术响应表')
+    scoped, actions = clean_scope(roots, [])
+    assert render(scoped) == '服务方案\n  验收计划\n技术响应表'
+    assert ('附件三、开标一览表',) in excluded_scope_paths(actions)
+    duplicate = nodes('投标文件\n  服务方案\n服务方案')
+    kept, _ = clean_scope(duplicate, [])
+    assert render(kept) == render(duplicate)
 
 
 def test_whole_candidate_retains_old_and_local_additions_while_form_stays_independent():

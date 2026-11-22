@@ -59,8 +59,12 @@ def test_batch_real_cli_simulation_from_existing_reading_uses_frozen_source(tmp_
         command=x['command']
         assert command[command.index('--reader')+1]=='reading'
         assert '--stop-after' in command and command[command.index('--stop-after')+1]=='directory'
-        assert (args.output/x['sample']/'generation/exports/backbone.md').is_file()
-        assert (args.output/'directories'/f"{x['sample']}.md").read_text()=='总体技术方案'
+        exports=args.output/x['sample']/'generation/exports'
+        name=x['sample']
+        assert (args.output/'directories'/f'{name}.md').read_bytes()==(exports/'backbone.md').read_bytes()
+        assert (args.output/'drafts'/f'{name}.md').read_bytes()==(exports/'backbone.md').read_bytes()
+        assert (args.output/'numbered'/f'{name}.txt').read_bytes()==(exports/'directory.txt').read_bytes()
+        assert (args.output/'numbered'/f'{name}.txt').read_text()=='1 总体技术方案\n'
     assert (args.output/'source_snapshot/src/bid_outline/workflow/collaborative_runner.py').is_file()
     assert (args.output/'source_snapshot/sha256.json').is_file()
 

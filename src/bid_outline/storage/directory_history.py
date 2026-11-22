@@ -1,10 +1,10 @@
 """Program-owned directory versions, separate from model text task adoption."""
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 from hashlib import sha256
 
 from bid_outline.model.text_directory import parse, render
-from bid_outline.model.directory_labels import display_label
+from bid_outline.model.directory_labels import display_label, semantic_key
 from bid_outline.export.markdown import write_atomic
 from .artifact_store import canonical
 from .repository import VersionConflict
@@ -208,6 +208,102 @@ class DirectoryHistory:
                 'ambiguous_correspondence': ambiguous,
                 'renamed': {node_id: title for node_id, title in renames.items() if node_id in reused}}}
 
+    def edit(self, stream, update_key, source_artifact_id, *, expected_parent, edits):
+        """Commit program decisions against an immutable tree, retaining surviving IDs."""
+        key = identity('du_', [stream, update_key])
+        signature = identity('input_', [source_artifact_id, expected_parent, edits])
+        previous = self.update(key)
+        if previous:
+            if previous['signature'] != signature:
+                raise ValueError('directory update identity reused with different inputs')
+            return self._publish(previous)
+        old = self.artifacts.get(expected_parent)
+        if old['stream'] != stream:
+            raise ValueError('directory edit belongs to another stream')
+        by_id = {n['node_id']: n for n in old['nodes']}
+        children = defaultdict(list)
+        for node in old['nodes']:
+            children[node['parent_id']].append(node)
+        actions = {}
+        for edit in edits:
+            node_id, action = edit['node_id'], edit['action']
+            if node_id not in by_id or action in actions.setdefault(node_id, {}):
+                raise ValueError('unknown node or duplicate directory action')
+            if (action not in {'remove', 'lift', 'annotate', 'append'} or
+                    (action == 'annotate' and set(edit['fields']) - {'title_notes', 'display_title', 'material_requirement', 'hide_in_directory'}) or
+                    (action == 'append' and (not edit['nodes'] or any(not n['title'].strip() or '\n' in n['title'] for n in edit['nodes'])))):
+                raise ValueError('invalid directory edit')
+            actions[node_id][action] = edit
+        output, used, added, lifted = [], set(), [], []
+
+        def visible(parent):
+            for node in sorted(children[parent], key=lambda n: n['order']):
+                node_id = node['node_id']
+                ops = actions.get(node_id, {})
+                if 'remove' in ops or 'lift' in ops:
+                    if len(ops) != 1:
+                        raise ValueError('conflicting directory edits')
+                    used.add(node_id)
+                    if 'lift' in ops:
+                        lifted.append(node_id)
+                        yield from visible(node_id)
+                else:
+                    yield node
+
+        def visit(parent=None):
+            siblings = list(visible(parent))
+            keys = Counter(semantic_key(n['title']) for n in siblings)
+            if any(n['parent_id'] != parent and keys[semantic_key(n['title'])] > 1 for n in siblings):
+                raise ValueError('lifting would create a sibling collision')
+            for order, node in enumerate(siblings, 1):
+                node_id = node['node_id']
+                ops = actions.get(node_id, {})
+                used.add(node_id)
+                output.append({**node, 'parent_id': parent, 'order': order,
+                               **ops.get('annotate', {}).get('fields', {})})
+                child_keys = visit(node_id)
+                size, names = len(child_keys), set(child_keys)
+                for offset, item in enumerate(ops.get('append', {}).get('nodes', []), 1):
+                    sig = semantic_key(item['title'])
+                    if sig in names:
+                        raise ValueError('appended directory child already exists')
+                    names.add(sig)
+                    child_id = identity('dn_', [key, node_id, offset, item['title']])
+                    added.append(child_id)
+                    output.append({'node_id': child_id, 'parent_id': node_id, 'order': size + offset,
+                                   'title': item['title'], 'dimension': item['dimension']})
+            return [semantic_key(node['title']) for node in siblings]
+
+        visit()
+        if set(actions) - used or not output:
+            raise ValueError('directory edits target removed nodes or leave an empty directory')
+        depth, lines = {}, []
+        for node in output:
+            level = depth.get(node['parent_id'], 0)
+            depth[node['node_id']] = level + 1
+            lines.append('  ' * level + node['title'])
+        text = '\n'.join(lines)
+        surviving = {n['node_id'] for n in output} & by_id.keys()
+        version = {'contract': old['contract'], 'stream': stream, 'parent_version_id': expected_parent,
+                   'nodes': output, 'update_id': key, 'source_artifact_id': source_artifact_id,
+                   'repair_artifact_id': None, 'text': text, 'semantic_quality': 'not_evaluated',
+                   'changes': {'reused': sorted(surviving), 'added': added, 'lifted': lifted,
+                               'removed_or_unmatched': sorted(by_id.keys() - surviving)}}
+        record = {'update_id': key, 'update_key': update_key, 'stream': stream, 'signature': signature,
+                  'source_artifact_id': source_artifact_id, 'expected_parent': expected_parent,
+                  'program_edits': edits, 'repair_attempts': 0, 'status': 'adopted', 'semantic_quality': 'not_evaluated',
+                  'parse': {'status': 'parse', 'candidate_text': text, 'diagnostics': [],
+                            'depth': max(depth.values()), 'wrapper': None}}
+        with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            if self.head(stream) != expected_parent:
+                raise VersionConflict('directory head changed; refresh the input version')
+            aid = self.artifacts.put('directory_version', version, parents=[source_artifact_id, expected_parent])
+            record['version_artifact_id'] = aid
+            self.connection.execute('INSERT OR REPLACE INTO directory_heads VALUES (?, ?)', (stream, aid))
+            self._save(record)
+        return self._publish(record)
+
     def render_version(self, artifact_id, *, numbered=False, display=False, markdown=False):
         version = self.artifacts.get(artifact_id)
         children = {}
@@ -215,8 +311,10 @@ class DirectoryHistory:
             children.setdefault(node['parent_id'], []).append(node)
         lines = []
         def visit(parent, prefix):
-            for node in sorted(children.get(parent, []), key=lambda n: n['order']):
-                current = prefix + [node['order']]
+            visible = [n for n in sorted(children.get(parent, []), key=lambda n: n['order'])
+                       if not (display and n.get('hide_in_directory'))]
+            for index, node in enumerate(visible, 1):
+                current = prefix + [index if display else node['order']]
                 number = '.'.join(map(str, current)) + ' ' if numbered else ''
                 title = display_label(node) if display else node['title']
                 if markdown:

@@ -70,6 +70,24 @@ def test_c_only_starts_directory_then_next_analysis_supplements_it(tmp_path, mon
     assert result['state']['c_generation_route']['route'] == 'c_only'
 
 
+def test_flat_candidate_recovers_only_source_bound_proof_when_repair_changes_titles(tmp_path, monkeypatch):
+    original = document()
+    original.elements[1].text = '实施方案：须提供原厂支持承诺函。'
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    replies = {**RESPONSES, 'N01-B': [original.elements[1].text],
+               'G06-B': ['总体方案\n实施方案\n原厂支持承诺函\n归属不明材料'],
+               'R01': ['承诺函位于实施方案之下。'],
+               'R02': ['总体方案\n实施方案\n  原厂支持承诺函']}
+    result, client = asyncio.run(execute(tmp_path, 'expanded', replies=replies))
+    assert '实施方案\n    原厂支持承诺函' in result['draft_text']
+    assert '归属不明材料' not in result['draft_text']
+    assert any(entry.get('titles') == ['归属不明材料'] for entry in result['issues'])
+    assert result['state']['material_consumption'][-1]['status'] == 'partial'
+    for task in ('R01', 'R02'):
+        query = next(r for r in client.requests if r['_task_type'] == task)['messages'][-1]['content']
+        assert '本次已有目录' in query and '技术部分\n  总体方案\n  实施方案' in query
+
+
 @pytest.mark.parametrize('a_answer', ['无', '报价表'])
 def test_missing_or_scoped_out_ab_directory_uses_labeled_c_fallback(tmp_path, monkeypatch, a_answer):
     from bid_outline.export.markdown import export_result
@@ -313,3 +331,35 @@ def test_c_uses_detailed_analysis_plus_whole_source_and_preserves_previous_tree(
     assert '补充上下文：\n仅严重故障：2 小时内响应，4 小时内修复。计划停机除外。' in request
     assert '4小时内修复' not in result['draft_text']
     assert all(t in result['draft_text'] for t in ('联调', '巡检安排'))
+
+
+def test_final_cleanup_only_runs_at_directory_and_keeps_material_metadata_through_g08(tmp_path, monkeypatch):
+    from bid_outline.workflow import final_scope, stage4_dimensions
+
+    original = document()
+    original.elements[1].text = '实施方案：按方案内容是否完整综合评为优、良、一般。'
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    monkeypatch.setattr(stage4_dimensions, 'approved', lambda: True)
+    extra = ('技术部分\n  总体方案\n  实施方案\n    部署\n    联调\n'
+             '    设备检测报告\n      报告编号\n      电源检测报告\n'
+             '    硬件配置（CPU、内存、硬盘）\n  制造商授权书')
+    replies = {**RESPONSES, 'N01-B': [original.elements[1].text], 'G07-C': [extra], 'G08': ['1：completeness']}
+    result, fake = asyncio.run(execute(tmp_path, 'directory', replies=replies))
+    assert final_scope.TASK not in [r['_task_type'] for r in fake.requests]
+    state = result['state']
+    assert state['final_scope']['model_status'] == 'pending_prompt_approval'
+    assert state['final_scope']['input_version'] == state['draft']['directory_version_artifact_id']
+    assert state['final_scope']['pending']
+    assert '方案完整性' in result['presentation']['plain']
+    assert '报告编号' not in result['presentation']['plain']
+    assert '电源检测报告' in result['presentation']['plain']
+    assert '硬件配置（CPU、内存、硬盘）' not in result['presentation']['plain']
+    assert '硬件配置（CPU、内存、硬盘）' in state['draft']['text']
+    art = ArtifactStore(tmp_path)
+    base = art.get(state['draft']['directory_version_artifact_id'])['nodes']
+    final = art.get(result['directory_version_artifact_id'])['nodes']
+    for title, field in [('设备检测报告', 'material_requirement'), ('报告编号', 'hide_in_directory'),
+                         ('硬件配置（CPU、内存、硬盘）', 'title_notes')]:
+        former = next(n for n in base if n['title'] == title)
+        updated = next(n for n in final if n['title'] == title)
+        assert former['node_id'] == updated['node_id'] and field in updated
