@@ -1,5 +1,6 @@
 """Bounded processing of intermediate text, with full-request admission checks."""
 from bid_outline.model.packing import pack_items
+from bid_outline.model.markdown_outline import format_input_tree
 from bid_outline.model.text_tasks import TextMaterial
 from bid_outline.model.text_directory import parse, render
 from .common import bounded_map, identity
@@ -145,7 +146,7 @@ class AdaptiveText:
             return current
         def material(group):
             return '\n\n'.join(('来源区域：' + x['source_heading'] + '\n' if x.get('source_heading') else '')
-                               + x['text'] for x in group)
+                               + (format_input_tree(x['text']) if category == 'A' else x['text']) for x in group)
         seen = set()
         for level in range(self.config.summary_levels):
             signature = identity('', [x['text'] for x in current])

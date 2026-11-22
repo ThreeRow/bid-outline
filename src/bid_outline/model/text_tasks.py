@@ -15,6 +15,7 @@ TASKS = {
     'G09-SCOPE': ('核对末端待定技术范围', '08_dimensions'),
     'R01': ('目录章节结构分析', '00_structure_repair'),
     'R02': ('根据结构分析恢复目录', '00_structure_repair'),
+    'R02-B-MD': ('对照原目录直接修复B展开层级', '00_structure_repair'),
     'E01': ('目录辅助定位', '00_location'),
     'E00': ('局部相关性判断', '00_screening'),
     'E02': ('多点锚定提取', '01_organization'),

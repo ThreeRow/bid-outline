@@ -9,6 +9,7 @@ from bid_outline.document.location_rules import VERSION as RULES_VERSION
 from bid_outline.domain import Document
 from bid_outline.export.markdown import write_atomic
 from bid_outline.model.budget import TaskExecutionError
+from bid_outline.model.markdown_outline import format_input_tree
 from bid_outline.model.text_directory import parse, paths, render
 from bid_outline.model.directory_labels import fields, label_key
 from bid_outline.model.packing import pack_items
@@ -178,8 +179,9 @@ class OverallRunner(CollaborativeRunner):
             if current is None:
                 current = self.adopt(self.framework_candidate(item), 'framework', allow_flat=True)
                 continue
-            material = TextMaterial('当前累计框架：\n' + current['text'] + '\n\n' + kind + '：\n' + item['text'] +
-                '\n\n原有A格式编制依据：\n' + '\n\n'.join(x['text'] for x in organized['A']))
+            material = TextMaterial('当前累计框架：\n' + format_input_tree(current['text']) +
+                '\n\n' + kind + '：\n' + format_input_tree(item['text']) +
+                '\n\n原有A格式编制依据：\n' + '\n\n'.join(format_input_tree(x['text']) for x in organized['A']))
             result = await self.attempt('G02', material, self.refs([current, item, organized['A']]), '融合完整框架')
             if result and not result.get('no_content'):
                 repaired = self.framework_candidate(result)
@@ -326,7 +328,7 @@ class OverallRunner(CollaborativeRunner):
             task = 'G07-C-INIT'
         for item in analyses:
             def material(text):
-                heading = '完整当前目录：\n' + current['text'] + '\n\n' if current else ''
+                heading = '完整当前目录：\n' + format_input_tree(current['text']) + '\n\n' if current else ''
                 body = heading + '本次' + ('评审要求分析' if category == 'B' else '技术响应分析') + '：\n' + text
                 source_context = '来源章节：\n' + item['source_heading'] if item.get('source_heading') else ''
                 original = source_links(text)

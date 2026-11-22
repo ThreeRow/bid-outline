@@ -17,6 +17,7 @@ from bid_outline.storage.runtime_source import capture_source
 from bid_outline.storage.directory_history import DirectoryHistory
 from bid_outline.model.budget import TaskExecutionError
 from bid_outline.model.directory_labels import semantic_key
+from bid_outline.model.markdown_outline import format_input_tree, validate_repair
 from bid_outline.model.text_directory import Heading, parse, paths, render
 
 FLOW_VERSION = 'collaborative-directory-7'
@@ -32,13 +33,17 @@ class CollaborativeRunner(TextWorkflowRunner):
                                       allow_flat=task in {'G01', 'G02', 'G07-C-INIT'})
             item['directory_decision_artifact_id'] = decision['decision_artifact_id']
             item['directory_version_artifact_id'] = decision.get('version_artifact_id')
-            reference = ('本次已有目录（保持其已有标题与层级）：\n' + current_tree['text']) if current_tree else ''
+            reference = ('本次已有目录（保持其已有标题与层级）：\n' + format_input_tree(current_tree['text'])) if current_tree else ''
             reference_parents = [current_tree['artifact_id']] if current_tree else []
             if decision.get('repair_attempts'):
                 if decision['status'] == 'adopted':
                     aid = decision['repair_artifact_id']
                     return {**item, 'text': self.artifacts.get(aid)['text'], 'artifact_id': aid,
                             'original_artifact_id': item['artifact_id']}
+            elif decision['status'] == 'repair_required' and task == 'G06-B' and current_tree:
+                repaired = await self.repair_markdown_b(item, current_tree, decision, history, material, parents)
+                if repaired:
+                    return repaired
             elif decision['status'] == 'repair_required':
                 diagnostic = '\n'.join(d['message'] for d in decision['parse']['diagnostics'])
                 analysis = await self.attempt('R01', TextMaterial(item['text'],
@@ -63,8 +68,41 @@ class CollaborativeRunner(TextWorkflowRunner):
                     partial = self.recover_flat_proofs(item, current_tree, known_proofs)
                     if partial:
                         return partial
-                raise TaskExecutionError('目录未采用：' + decision['status'] + '；原答与两阶段结构修复调用已留档')
+                raise TaskExecutionError('目录未采用：' + decision['status'] + '；原答与结构修复记录已留档')
         return item
+
+    async def repair_markdown_b(self, item, current, decision, history, material, parents):
+        task = 'R02-B-MD'
+        diagnostic = '\n'.join(d['message'] for d in decision['parse']['diagnostics'])
+        body = ('生成前的原目录：\n' + format_input_tree(current['text']) +
+                '\n\n需要修复的展开目录：\n' + item['text'])
+        context = '程序发现的结构问题：\n' + diagnostic
+        extra = material.supplement if isinstance(material, TextMaterial) else ''
+        if extra:
+            extra = '本次评审原文补充依据：\n' + extra
+        request = TextMaterial(body, context, extra)
+        if extra and not self.fits(task, request):
+            request = TextMaterial(body, context)
+        if not self.fits(task, request):
+            self.issues.append({'kind': 'b_outline_repair_pending', 'candidate': item['artifact_id'],
+                                'reason': '原目录和展开目录超出单次修复窗口'})
+            return None
+        sources = list(dict.fromkeys([item['artifact_id'], current['artifact_id'], *parents]))
+        repair = await self.attempt(task, request, sources, '对照原目录直接修复B展开层级')
+        if not repair:
+            return None
+        try:
+            validate_repair(current['text'], item['text'], repair['text'])
+        except TaskExecutionError as exc:
+            self.issues.append({'kind': 'b_outline_repair_pending', 'candidate': item['artifact_id'],
+                                'repair': repair['artifact_id'], 'reason': str(exc)})
+            return None
+        outcome = history.apply_repair(decision['update_id'], repair['artifact_id'])
+        if outcome['status'] == 'adopted':
+            return {**repair, 'directory_decision_artifact_id': outcome['decision_artifact_id'],
+                    'directory_version_artifact_id': outcome['version_artifact_id'],
+                    'original_artifact_id': item['artifact_id']}
+        return None
 
     def recover_flat_proofs(self, item, current, proofs):
         """Recover only original titles with a unique source-bound existing owner."""

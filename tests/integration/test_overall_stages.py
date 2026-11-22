@@ -65,7 +65,7 @@ def test_c_only_starts_directory_then_next_analysis_supplements_it(tmp_path, mon
     calls = [r for r in fake.requests if r['_task_type'].startswith('G07-C')]
     assert [r['_task_type'] for r in calls] == ['G07-C-INIT', 'G07-C']
     assert '完整当前目录：' not in calls[0]['messages'][-1]['content']
-    assert '完整当前目录：\n培训方案' in calls[1]['messages'][-1]['content']
+    assert '完整当前目录：\n# 培训方案' in calls[1]['messages'][-1]['content']
     assert result['stage4_completed'] and '巡检安排' in result['draft_text']
     assert result['state']['c_generation_route']['route'] == 'c_only'
 
@@ -76,16 +76,17 @@ def test_flat_candidate_recovers_only_source_bound_proof_when_repair_changes_tit
     monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
     replies = {**RESPONSES, 'N01-B': [original.elements[1].text],
                'G06-B': ['总体方案\n实施方案\n原厂支持承诺函\n归属不明材料'],
-               'R01': ['承诺函位于实施方案之下。'],
-               'R02': ['总体方案\n实施方案\n  原厂支持承诺函']}
+               'R02-B-MD': ['# 总体方案\n# 实施方案\n## 原厂支持承诺函']}
     result, client = asyncio.run(execute(tmp_path, 'expanded', replies=replies))
     assert '实施方案\n    原厂支持承诺函' in result['draft_text']
     assert '归属不明材料' not in result['draft_text']
     assert any(entry.get('titles') == ['归属不明材料'] for entry in result['issues'])
     assert result['state']['material_consumption'][-1]['status'] == 'partial'
-    for task in ('R01', 'R02'):
-        query = next(r for r in client.requests if r['_task_type'] == task)['messages'][-1]['content']
-        assert '本次已有目录' in query and '技术部分\n  总体方案\n  实施方案' in query
+    repair = next(r for r in client.requests if r['_task_type'] == 'R02-B-MD')
+    query = repair['messages'][-1]['content']
+    assert '生成前的原目录：\n# 技术部分\n## 总体方案\n## 实施方案' in query
+    assert '需要修复的展开目录：\n总体方案\n实施方案\n原厂支持承诺函\n归属不明材料' in query
+    assert not {'R01', 'R02'} & {r['_task_type'] for r in client.requests}
 
 
 @pytest.mark.parametrize('a_answer', ['无', '报价表'])
@@ -282,7 +283,7 @@ def test_long_analysis_is_split_while_every_request_retains_whole_directory(tmp_
             assert len(client.requests) > 1 and not runner.unprocessed
             for req in client.requests:
                 body = req['messages'][-1]['content']
-                assert directory in body  # Not only one independent chapter.
+                assert '# 技术部分\n' + '\n'.join('## 既有主题' + str(i) for i in range(40)) in body
             consumed = runner.state['material_consumption']
             texts = [runner.artifacts.get(row['input_artifact_id'])['text'] for row in consumed]
             assert ''.join(texts) == analysis
@@ -363,3 +364,15 @@ def test_final_cleanup_only_runs_at_directory_and_keeps_material_metadata_throug
         former = next(n for n in base if n['title'] == title)
         updated = next(n for n in final if n['title'] == title)
         assert former['node_id'] == updated['node_id'] and field in updated
+
+
+def test_main_markdown_b_repair_only_changes_candidate_hierarchy(tmp_path):
+    candidate = '# 技术部分\n## 总体方案\n## 实施方案\n#### 部署'
+    fixed = '# 技术部分\n## 总体方案\n## 实施方案\n### 部署'
+    replies = {**RESPONSES, 'G06-B': [candidate], 'R02-B-MD': [fixed]}
+    result, fake = asyncio.run(execute(tmp_path, 'draft', replies=replies))
+    calls = {r['_task_type']: r['messages'][-1]['content'] for r in fake.requests}
+    assert '用 # 表示一级、## 表示二级、### 表示三级' in calls['G06-B']
+    assert '需要修复的展开目录：\n' + candidate in calls['R02-B-MD']
+    assert '完整当前目录：\n' + fixed in calls['G07-C']
+    assert result['state']['expanded']['text'] == '技术部分\n  总体方案\n  实施方案\n    部署'
