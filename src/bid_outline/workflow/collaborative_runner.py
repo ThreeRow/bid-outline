@@ -4,10 +4,10 @@ import json
 
 
 from bid_outline import __version__
-from bid_outline.document.location_rules import VERSION as RULES_VERSION
+from bid_outline.document.location_rules import VERSION as RULES_VERSION, technical_score_evidence
 from bid_outline.domain import Document
 from bid_outline.export.markdown import write_atomic
-from bid_outline.model.text_tasks import TASKS, TextMaterial
+from bid_outline.model.text_tasks import TASKS, TextMaterial, with_feedback
 from .common import identity, now
 from .extraction import Extraction
 from .text_runner import TextWorkflowRunner
@@ -151,7 +151,20 @@ class CollaborativeRunner(TextWorkflowRunner):
                         material.supplement if isinstance(material, TextMaterial) else ''),
                         parents + [result['artifact_id']], name + ':根据回取原文生成格式目录')
                 return {**result, 'requires_consolidation': task != 'N01-A' and not result.get('no_content')}
-        return await self.call(task, material, parents, name)
+        result = await self.call(task, material, parents, name)
+        if task != 'N01-B' or not result.get('no_content') or not technical_score_evidence(source):
+            return result
+        retry = with_feedback(material, '原文中检测到具体技术评审对象及评分规则。请逐项复核同一份原文。')
+        trace = [*parents, result['artifact_id']]
+        if self.fits(task, retry):
+            confirmed = await self.attempt(task, retry, trace, name + ':复核技术评分')
+            if confirmed and not confirmed.get('no_content'):
+                return confirmed
+            if confirmed:
+                trace.append(confirmed['artifact_id'])
+        self.unprocessed.append({'task_type': task, 'scope': name, 'parents': trace,
+                                 'error': '原文有明确技术评分依据，仍未得到可采用的整理结果'})
+        return result
 
     async def run(self, document=None, *, resume=False, stage_input=None):
         previous = self.repository.get_run()

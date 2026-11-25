@@ -1,6 +1,9 @@
 """Self-contained plain-text instructions and small output conventions."""
 from dataclasses import dataclass, replace
 from pathlib import Path
+import re
+
+REPLY_MARKER = re.compile(r'(?m)^[ \t]*【回复】[ \t]*[：:]?[ \t]*')
 
 TASKS = {
     'G01': ('形成评审框架依据', '03_framework'),
@@ -74,6 +77,16 @@ def with_feedback(material, feedback):
 def no_content(task, text):
     """Only the exact complete answer is a deliberate absence, never substring matching."""
     return task in NO_CONTENT_TASKS and text.strip() == '无'
+
+
+def reply_body(task, text):
+    """Extract the marked answer, retaining support for historical plain replies."""
+    if task not in {'N01-A', 'N01-B'}:
+        return text
+    matches = list(REPLY_MARKER.finditer(text))
+    if len(matches) > 1:
+        raise ValueError('整理回复含多个【回复】边界')
+    return text[matches[0].end():].strip() if matches else text
 
 
 def render(task, inputs, *, provider='openai'):

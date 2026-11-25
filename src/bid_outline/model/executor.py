@@ -157,8 +157,14 @@ class ModelExecutor:
         if self.config.protocol_for(task_type) == 'text-v1':
             if not isinstance(response.content, str) or not response.content.strip():
                 raise TaskExecutionError('empty text response')
-            from .text_tasks import no_content
-            return {'text': response.content, 'no_content': no_content(task_type, response.content),
+            from .text_tasks import no_content, reply_body
+            try:
+                text = reply_body(task_type, response.content)
+            except ValueError as error:
+                raise TaskExecutionError(str(error)) from error
+            if not text:
+                raise TaskExecutionError('【回复】后没有正文')
+            return {'text': text, 'no_content': no_content(task_type, text),
                     'fields': {}, 'records': {}, 'supplements': []}
         aliases = inputs.get('id_aliases', {})
         validation = dict(allowed_ids=[aliases.get(x, x) for x in inputs.get('allowed_ids', [])],

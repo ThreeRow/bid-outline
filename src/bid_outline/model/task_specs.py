@@ -55,7 +55,8 @@ def get_spec(task_type: str) -> TaskSpec:
         raise ValueError(f'Unknown task: {task_type}')
     if task_type in TEXT_TASKS:
         from .text_tasks import VERSION
-        return TaskSpec(task_type, version=VERSION, parser_version='text-1')
+        return TaskSpec(task_type, version=VERSION,
+                        parser_version='text-reply-boundary-1' if task_type in {'N01-A', 'N01-B'} else 'text-1')
     return TaskSpec(task_type)
 
 

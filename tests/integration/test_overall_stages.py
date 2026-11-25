@@ -70,6 +70,25 @@ def test_c_only_starts_directory_then_next_analysis_supplements_it(tmp_path, mon
     assert result['state']['c_generation_route']['route'] == 'c_only'
 
 
+@pytest.mark.parametrize('second', ['条款可用', '无'])
+def test_scored_b_none_is_checked_once_and_raw_marker_is_audited(tmp_path, monkeypatch, second):
+    original = document()
+    original.elements[1].text = '| 评分项 | 评分内容 | 分值 |\n| 项目团队 | 证书每本得3分，最高得9分。 | 9 |'
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    body = '项目团队证书每本得3分，最高得9分。' if second == '条款可用' else '无'
+    raw = f'检查技术评审依据。\n【回复】\n{body}'
+    result, client = asyncio.run(execute(tmp_path, 'organized', replies={**RESPONSES, 'N01-B': ['无', raw]}))
+    requests = [request for request in client.requests if request['_task_type'] == 'N01-B']
+    assert len(requests) == 2 and '请逐项复核' in requests[-1]['messages'][-1]['content']
+    output = sorted((tmp_path / 'calls/01_organization').glob('*N01-B*/output.txt'))[-1]
+    assert output.read_text().strip() == raw
+    items = result['state']['organized']['B']
+    if body == '无':
+        assert not items and any(row['task_type'] == 'N01-B' for row in result['unprocessed_ranges'])
+    else:
+        assert [item['text'] for item in items] == [body]
+
+
 def test_flat_candidate_recovers_only_source_bound_proof_when_repair_changes_titles(tmp_path, monkeypatch):
     original = document()
     original.elements[1].text = '实施方案：须提供原厂支持承诺函。'
