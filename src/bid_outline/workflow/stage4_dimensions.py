@@ -7,7 +7,7 @@ import re
 
 from bid_outline.model.directory_labels import label_key, normalized
 from bid_outline.model.text_directory import Heading, paths
-from .framework_support import role
+from .directory_cleanup import role
 from .stage4_evidence import score_objects, supplement
 
 

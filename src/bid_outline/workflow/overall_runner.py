@@ -10,10 +10,11 @@ from bid_outline.domain import Document
 from bid_outline.export.markdown import write_atomic
 from bid_outline.model.budget import TaskExecutionError
 from bid_outline.model.markdown_outline import format_input_tree
+from bid_outline.model.markdown_writeup import headings
 from bid_outline.model.text_directory import parse, paths, render
-from bid_outline.model.directory_labels import fields, label_key
+from bid_outline.model.directory_labels import fields, label_key, normalized, without_attachment_reference
 from bid_outline.model.packing import pack_items
-from bid_outline.model.text_tasks import TASKS, TextMaterial
+from bid_outline.model.text_tasks import TASKS, TextMaterial, WRITEUP_TASK
 from bid_outline.storage.directory_history import DirectoryHistory
 from bid_outline.storage.runtime_source import capture_source
 from bid_outline.storage.stages import OVERALL_STAGES, StageArchive
@@ -21,9 +22,10 @@ from .adaptive_text import AdaptiveText
 from .collaborative_runner import CollaborativeRunner
 from .common import identity, now
 from .extraction import Extraction
-from .framework_support import bound_formats, clean_scope, excluded_scope_paths, format_basis, repair_format, role
+from .framework_support import bound_formats, format_basis, repair_format
 from .stage4_evidence import anchored_records, conditional_limits, missing_proofs, proof_requirements, source_units, supplement
-from . import final_scope, stage4_dimensions
+from . import directory_cleanup, directory_writeup, final_scope, stage4_dimensions
+from .directory_cleanup import DIVISION, NUMBERED, clean_scope, excluded_scope_paths, role
 from .whole_adoption import merge_whole
 
 
@@ -101,6 +103,41 @@ class OverallRunner(CollaborativeRunner):
             self.format_cache = format_basis(self.state['organized']['A'], self.sources('A'))
         return self.format_cache
 
+    def record_cleanup(self, stage, item, removals):
+        if removals:
+            entry = {'stage': stage, 'artifact_id': item['artifact_id'], 'removals': removals}
+            history = self.state.setdefault('directory_cleanup', [])
+            if entry not in history:
+                history.append(entry)
+
+    def cleanup_paths(self):
+        earlier = [{'path': entry['path'], 'action': '剔除'} for batch in self.state.get('directory_cleanup', ())
+                   if batch['stage'] != 'A' for entry in batch['removals']]
+        lifts = [{'path': change['original_path'], 'action': '提升子项'}
+                 for change in self.state.get('final_scope', {}).get('paths', ()) if change['action'] == 'lift']
+        return excluded_scope_paths([*earlier, *self.state.get('scope_actions', ()), *lifts])
+
+    def collect_material_requirements(self, current, categories):
+        roots = parse(current['text'], allow_flat=True).roots if current else []
+        removed = [entry for batch in self.state.get('directory_cleanup', ()) for entry in batch['removals']]
+        records, pending = directory_cleanup.material_requirements(
+            roots, {cat: self.sources(cat) for cat in categories}, self.correspondences(roots), removed)
+        if current:
+            nodes = self.artifacts.get(current['directory_version_artifact_id'])['nodes']
+            ids = {path: node['node_id'] for path, node in headings(nodes)}
+            for record in records:
+                record['node_id'] = ids[tuple(record['path'])]
+        self.state['retained_material_requirements'] = records
+        self.state['material_requirement_pending'] = pending
+        return roots, records
+
+    def update_scoring_proof_gaps(self, roots, retained):
+        proofs = proof_requirements(roots, self.sources('B'), self.correspondences(roots))
+        gaps = missing_proofs(roots, proofs, retained)
+        self.state['scoring_proof_gaps'] = gaps
+        self.issues[:] = [item for item in self.issues if item.get('kind') != 'scoring_proof_pending']
+        self.issues.extend({'kind': 'scoring_proof_pending', **gap} for gap in gaps)
+
     def analysis_source_ids(self, item):
         """Trace the actual organized piece through immutable artifact parents."""
         queue, visited, elements = [item['artifact_id']], set(), set()
@@ -128,6 +165,20 @@ class OverallRunner(CollaborativeRunner):
             'changes': changes, 'pending': pending})
         return self.adaptive.save(render(tree.roots), self.refs([item, self.state['organized']['A']]),
                                   format_repairs=changes, format_pending=pending)
+
+    def clean_framework_candidate(self, item, stage):
+        tree = parse(item['text'], allow_flat=True)
+        if tree.status != 'parse':
+            return item
+        a_records = self.sources('A')
+        b_records = self.sources('B')
+        roots, removed = directory_cleanup.clean_draft(tree.roots, bound_formats(tree.roots, self.formats()),
+            a_records=a_records, b_records=b_records, records=[*a_records, *b_records, *self.sources('C')])
+        if not removed:
+            return item
+        cleaned = self.adaptive.save(render(roots), [item['artifact_id']], cleanup_removals=removed)
+        self.record_cleanup(stage, cleaned, removed)
+        return cleaned
 
     def bind_merge(self, item, basis, before):
         """A lexical inclusion needs a shared child and a uniquely placed A title."""
@@ -172,22 +223,31 @@ class OverallRunner(CollaborativeRunner):
             return await self.adaptive.transform('G01', [item], '评审框架依据')
         bases = [('A格式编制目录', x) for x in organized['A']]
         for group in await self.extraction.parallel(expand, organized['B']):
-            bases.extend(('B评审框架', x) for x in group
-                         if not x.get('no_content') and not x.get('processing_failed') and not x.get('blocked'))
+            for item in group:
+                if not any(item.get(key) for key in ('no_content', 'processing_failed', 'blocked')):
+                    candidate = self.clean_framework_candidate(item, 'G01')
+                    if candidate['text'].strip():
+                        bases.append(('B评审框架', candidate))
         current = None
         for kind, item in bases:
             if current is None:
-                current = self.adopt(self.framework_candidate(item), 'framework', allow_flat=True)
+                candidate = self.clean_framework_candidate(self.framework_candidate(item), 'framework')
+                if candidate['text'].strip():
+                    current = self.adopt(candidate, 'framework', allow_flat=True)
                 continue
             material = TextMaterial('当前累计框架：\n' + format_input_tree(current['text']) +
                 '\n\n' + kind + '：\n' + format_input_tree(item['text']) +
                 '\n\n原有A格式编制依据：\n' + '\n\n'.join(format_input_tree(x['text']) for x in organized['A']))
             result = await self.attempt('G02', material, self.refs([current, item, organized['A']]), '融合完整框架')
             if result and not result.get('no_content'):
-                repaired = self.framework_candidate(result)
-                if kind == 'B评审框架':
-                    self.bind_merge(repaired, item, current)
-                current = self.adopt(repaired, 'framework', allow_flat=True)
+                repaired = self.clean_framework_candidate(self.framework_candidate(result), 'G02')
+                if repaired['text'].strip():
+                    if kind == 'B评审框架':
+                        self.bind_merge(repaired, item, current)
+                    current = self.adopt(repaired, 'framework', allow_flat=True)
+                else:
+                    self.issues.append({'kind': 'framework_scope_empty', 'candidate': result['artifact_id'],
+                                        'reason': '清理后无可用融合栏目，沿用上一版框架'})
             else:
                 self.unprocessed.append({'task_type': 'G02', 'scope': '框架融合',
                     'parents': self.refs([current, item]), 'error': '框架融合失败，保留旧框架和未合入依据'})
@@ -202,7 +262,23 @@ class OverallRunner(CollaborativeRunner):
             return
         tree = parse(current['text'], allow_flat=True)
         bindings = bound_formats(tree.roots, self.formats())
-        roots, automatic = clean_scope(tree.roots, bindings)
+        roots, removed = directory_cleanup.clean_draft(tree.roots, bindings, a_records=self.sources('A'), b_records=self.sources('B'),
+            records=[record for category in 'ABC' for record in self.sources(category)])
+        roots, automatic = clean_scope(roots, bindings, a_records=self.sources('A'))
+        applied = [{'path': row['path'], 'action': '剔除', 'actor': 'program', 'reason': row['reason']}
+                   for row in removed] + automatic
+        pending = []
+        if roots and applied:
+            nodes = self.artifacts.get(current['directory_version_artifact_id'])['nodes']
+            outline = headings(nodes)
+            edits, pending = directory_cleanup.versioned_actions(outline, applied)
+            current = self.edit_directory(current, 'technical_cleanup', edits, [])
+            roots = parse(current['text'], allow_flat=True).roots
+            changes = {edit['node_id'] for edit in edits}
+            applied_paths = {path for path, node in outline if node['node_id'] in changes}
+            applied = [row for row in applied if tuple(row['path']) in applied_paths]
+            actually_removed = {tuple(row['path']) for row in applied if row['action'] == '剔除'}
+            removed = [row for row in removed if any(tuple(row['path'][:len(path)]) == path for path in actually_removed)]
         bindings = bound_formats(roots, self.formats())
         targets = [(i, node) for i, node in enumerate(roots) if role(node.title) == 'ambiguous' and
                    not any(tuple(r['path']) == (node.title,) for r in bindings)]
@@ -211,7 +287,7 @@ class OverallRunner(CollaborativeRunner):
         if a_basis:
             body += '\n\n原有格式编制依据：\n' + '\n\n'.join(x['text'] for x in a_basis)
         result = await self.attempt('G03', body, self.refs([current, a_basis]), '判断一级技术范围') if targets else None
-        actions, pending = {}, []
+        actions = {}
         if result:
             # Each line refers only to this request. An invalid/duplicate row
             # should not undo the deterministic work or another good row.
@@ -235,7 +311,6 @@ class OverallRunner(CollaborativeRunner):
         version = self.artifacts.get(current['directory_version_artifact_id'])
         old_roots = [n for n in version['nodes'] if n['parent_id'] is None]
         output, renames = [], {}
-        applied = list(automatic)
         for i, node in enumerate(roots):
             action, title = actions.get(i, ('保留', None))
             has_evidence = any(r['path'][0] == node.title for r in bindings) or any(
@@ -260,6 +335,7 @@ class OverallRunner(CollaborativeRunner):
                 applied.append({'path': [original_title], 'action': action, 'new_title': title, 'actor': 'model'})
             output.append(node)
         item = self.adaptive.save(render(output), self.refs([current, result]), scope_actions=applied, scope_pending=pending)
+        self.record_cleanup('technical', item, removed)
         self.state['technical'] = self.adopt(item, 'technical', allow_flat=True, allow_empty=True, renames=renames)
         self.state['scope_actions'] = applied
         self.state['removed_root_titles'] = [a['path'][0] for a in applied if a['action'] == '剔除' and len(a['path']) == 1]
@@ -283,7 +359,7 @@ class OverallRunner(CollaborativeRunner):
             write_atomic(self.run_dir / f'stages/analyzed/{category}.md', '\n\n'.join(x['text'] for x in items))
             write_atomic(self.run_dir / f'stages/analyzed/{category}.json', json.dumps(items, ensure_ascii=False, indent=2) + '\n')
 
-    async def generate(self, category):
+    async def generate(self, category, *, initialize_only=False):
         if 'generation_errors_start' not in self.state:
             self.state['generation_errors_start'] = len(self.unprocessed)
         task = 'G06-B' if category == 'B' else 'G07-C'
@@ -299,13 +375,15 @@ class OverallRunner(CollaborativeRunner):
                 'parents': self.refs(current), 'error': '范围清理后无技术节点；保留材料，不重新生成被剔除内容'})
             self.state['expanded'] = current
             return
+        if category == 'C' and current and current['text'].strip():
+            current = await self.prepare_c_directory(current)
         analyses = [item for item in self.state['analyses'][category] if item['text'].strip()
                     and not (item.get('processing_failed') or item.get('blocked') or item.get('no_content'))]
         if category == 'C' and analyses and current and current['text'].strip():
             self.state['c_generation_route'] = {'route': 'supplement', 'reasons': ['已有可用目录']}
         if category == 'C' and analyses and not (current and current['text'].strip()):
             organized = self.state['organized']
-            has_ab_basis = (self.state['framework'] or self.state['technical'] or current or organized['A'] or organized['B'] or
+            has_ab_basis = (self.state['framework'] or self.state['technical'] or self.state['expanded'] or organized['A'] or organized['B'] or
                             any(row['category'] in {'A', 'B'} for row in self.extraction.selected))
             # Upstream uncertainty changes how we label the draft, not whether we try.
             uncertain_reader_diagnostics = {'invalid_section_path', 'missing_reader_validation', 'reader_status_mismatch'}
@@ -326,6 +404,9 @@ class OverallRunner(CollaborativeRunner):
                 self.issues.append({'kind': 'c_generation_fallback', **route, 'parents': self.refs(analyses)})
             current = None  # An empty adopted tree is not a directory input for INIT.
             task = 'G07-C-INIT'
+        if initialize_only and current and current['text'].strip():
+            self.save_generated_directory('draft', current)
+            return
         for item in analyses:
             def material(text):
                 heading = '完整当前目录：\n' + format_input_tree(current['text']) + '\n\n' if current else ''
@@ -335,6 +416,14 @@ class OverallRunner(CollaborativeRunner):
                 # The source is supplemental. Never reduce a record to the
                 # substring that matched, or split its conditions from it.
                 extra = supplement(original)
+                if task == 'G07-C':
+                    referenced = normalized('\n'.join([text, source_context, extra]))
+                    selected = [row for row in self.state.get('retained_material_requirements', [])
+                                if row['category'] != 'C' and len(key := label_key(row['path'][-1])) >= 3
+                                and key in referenced]
+                    if selected:
+                        extra = '\n\n'.join(filter(None, (extra, '已归属现有栏目的证明要求（随所属栏目处理）：\n' +
+                            directory_cleanup.render_material_requirements(selected))))
                 return TextMaterial(body, source_context, extra)
             links = {}
             source_ids = self.analysis_source_ids(item)
@@ -387,17 +476,39 @@ class OverallRunner(CollaborativeRunner):
                         effective, actions = merge_whole(old, candidate_roots,
                             correspondences=mappings, proofs=proofs,
                             conditional=conditional_limits(linked) if category == 'C' else (),
-                            removed_scope=excluded_scope_paths(self.state.get('scope_actions', [])))
+                            removed_scope=[*self.cleanup_paths(),
+                                           *self.state.get('final_scope', {}).get('removed_paths', []),
+                                           *self.state.get('final_scope', {}).get('removed_original_paths', [])],
+                            transparent_scope=self.state.get('final_scope', {}).get('lifted_paths', []) if category == 'C' else (),
+                            protected_forms=[path for path, node in headings(
+                                self.artifacts.get(current['directory_version_artifact_id'])['nodes'])
+                                if node.get('independent_form')] if current else ())
+                        removed = [{'path': list(entry['path']), 'kind': 'material', 'reason': '评分证明归入所属栏目'}
+                                   for entry in actions['pending'] if category == 'B' and entry.get('proof_owner')]
+                        if category == 'B' and actions['additions']:
+                            a_records = self.sources('A')
+                            b_records = self.sources('B')
+                            effective, cuts = directory_cleanup.clean_draft(effective,
+                                bound_formats(effective, self.formats()), a_records=a_records, b_records=b_records,
+                                records=[*a_records, *b_records, *self.sources('C')],
+                                additions=actions['additions'])
+                            removed.extend(cuts)
+                            if cuts:
+                                removed_paths = [tuple(entry['path']) for entry in cuts]
+                                actions['additions'] = [path for path in actions['additions'] if not any(
+                                    path[:len(cut)] == cut for cut in removed_paths)]
                         before = render(old)
                         if result.get('unplaced_titles'):
                             actions['pending'].append({'titles': result['unplaced_titles'], 'reason': '平排候选中缺少可核实的归属'})
                         if actions['pending']:
                             self.issues.extend({'kind': 'whole_update_pending', 'task_type': task,
                                 'candidate': result['artifact_id'], **entry} for entry in actions['pending'])
+                        adjusted = self.adaptive.save(render(effective), self.refs([current, part, result, linked]),
+                            original_candidate_artifact_id=result['artifact_id'], whole_update=actions, source_links=linked,
+                            **({'cleanup_removals': removed} if removed else {}))
+                        self.record_cleanup(task, adjusted, removed)
                         if not effective:
                             raise TaskExecutionError('没有可采用的目录条目；原答已留档')
-                        adjusted = self.adaptive.save(render(effective), self.refs([current, part, result, linked]),
-                            original_candidate_artifact_id=result['artifact_id'], whole_update=actions, source_links=linked)
                         if current is None or before != adjusted['text']:
                             current = self.adopt(adjusted, 'expanded' if category == 'B' else 'draft', allow_flat=True)
                         record['adoption_artifact_id'] = adjusted['artifact_id']
@@ -411,17 +522,23 @@ class OverallRunner(CollaborativeRunner):
                         'parents': self.refs([current, part, result]), 'error': '非空输入回复无；保留上版与未处理材料'})
                 self.state.setdefault('material_consumption', []).append(record)
                 if task == 'G07-C-INIT' and current:
+                    current = await self.prepare_c_directory(current)
+                    if not current:
+                        continue
                     task = 'G07-C'
                     if self.state['c_generation_route']['route'] == 'c_only':
                         self.issues[:] = [issue for issue in self.issues if issue.get('kind') != 'no_framework']
+                    if initialize_only:
+                        self.save_generated_directory('draft', current)
+                        return
         key = 'expanded' if category == 'B' else 'draft'
-        self.state[key] = current
         if category == 'B':
-            roots = parse(current['text'], allow_flat=True).roots if current else []
-            proofs = proof_requirements(roots, self.sources('B'), self.correspondences(roots))
-            gaps = missing_proofs(roots, proofs)
-            self.state['scoring_proof_gaps'] = gaps
-            self.issues.extend({'kind': 'scoring_proof_pending', **gap} for gap in gaps)
+            roots, retained = self.collect_material_requirements(current, 'B')
+            self.update_scoring_proof_gaps(roots, retained)
+        self.save_generated_directory(key, current)
+
+    def save_generated_directory(self, key, current):
+        self.state[key] = current
         if current:
             write_atomic(self.run_dir / f'stages/{key}/directory.txt', current['text'])
 
@@ -429,7 +546,27 @@ class OverallRunner(CollaborativeRunner):
         await self.generate('B')
 
     async def draft(self):
-        await self.generate('C')
+        writeup = self.config.directory_route == 'writeup'
+        await self.generate('C', initialize_only=writeup)
+        if writeup:
+            if baseline := self.state.get('c_baseline'):
+                self.state['directory_writeup'] = await directory_writeup.write(self, baseline)
+            else:
+                self.unprocessed.append({'task_type': WRITEUP_TASK, 'scope': '固定目录',
+                    'error': '未形成可用于补写的目录', 'parents': self.refs([self.state['expanded'], self.state['analyses']['C']])})
+
+    async def prepare_c_directory(self, current):
+        cleaned = await self.finalize_scope(current)
+        if any(item.get('kind') == 'empty_after_scope' for item in self.state['final_scope']['pending']):
+            self.issues.append({'kind': 'empty_after_scope', 'reason': '清理后无可用目录',
+                                'parents': self.refs(current)})
+            return None
+        nodes = self.artifacts.get(cleaned['directory_version_artifact_id'])['nodes']
+        cleaned = self.edit_directory(cleaned, 'directory_title_notes', final_scope.presentation_edits(nodes), [])
+        roots, retained = self.collect_material_requirements(cleaned, 'ABC')
+        self.update_scoring_proof_gaps(roots, retained)
+        self.state['c_baseline'] = cleaned
+        return cleaned
 
     def edit_directory(self, current, stage, edits, evidence):
         if not edits:
@@ -451,7 +588,7 @@ class OverallRunner(CollaborativeRunner):
         roots = parse(current['text'], allow_flat=True).roots
         sources = {cat: self.sources(cat) for cat in 'ABC'}
         correspondences = self.correspondences(roots)
-        edits, candidates, pending = final_scope.inspect(nodes, roots, sources, correspondences)
+        edits, candidates, pending = directory_cleanup.inspect(nodes, roots, sources, correspondences)
         enabled = final_scope.approved()
         replies, judgments = [], {}
         if enabled and candidates:
@@ -471,24 +608,74 @@ class OverallRunner(CollaborativeRunner):
                     replies.append(reply['artifact_id'])
                     judgments.update(final_scope.parse_judgments(reply['text'], group))
             if judgments:
-                edits, _, pending = final_scope.inspect(nodes, roots, sources, correspondences, judgments)
+                edits, _, pending = directory_cleanup.inspect(nodes, roots, sources, correspondences, judgments)
         result = self.edit_directory(current, 'final_scope', edits, [sources, replies])
+        changes = {edit['node_id']: edit['action'] for edit in edits if edit['action'] in {'remove', 'lift'}}
+        original_paths, retained_paths, removed_paths, lifted_paths = {None: ()}, {None: ()}, [], []
+        divisions = []
+        for node in nodes:
+            node_id = node['node_id']
+            parent, title = node['parent_id'], node['title']
+            original_paths[node_id] = (*original_paths[parent], title)
+            path = retained_paths[parent]
+            if changes.get(node_id) != 'lift':
+                path = (*path, title)
+            retained_paths[node_id] = path
+            if changes.get(node_id) == 'remove':
+                removed_paths.append(list(path))
+            if changes.get(node_id) == 'lift':
+                for lifted in (list(original_paths[node_id]), [*path, title]):
+                    if lifted not in lifted_paths:
+                        lifted_paths.append(lifted)
+                if DIVISION.fullmatch(label_key(without_attachment_reference(NUMBERED.sub('', title)))):
+                    divisions.append({'node_id': node_id, 'path': list(original_paths[node_id]),
+                                      'sources': directory_cleanup.division_sources(node, sources['A'])})
+        if 'lift' in changes.values() and correspondences:
+            surviving = self.artifacts.get(result['directory_version_artifact_id'])['nodes']
+            kept = [retained_paths[node['node_id']] for node in surviving]
+            aliases = self.state.setdefault('ab_correspondences', [])
+            for entry in correspondences:
+                old = tuple(entry['a_path'])
+                matches = [node['node_id'] for node in surviving if original_paths[node['node_id']] == old]
+                if len(matches) == 1 and (path := retained_paths[matches[0]]) != old and kept.count(path) == 1:
+                    rebased = {**entry, 'a_path': list(path)}
+                    if rebased not in aliases:
+                        aliases.append(rebased)
+        applied_paths = [{'node_id': node_id, 'action': action, 'original_path': list(original_paths[node_id]),
+                          'work_path': list(retained_paths[node_id])} for node_id, action in changes.items()]
         self.state['final_scope'] = {'input_version': version, 'output_version': result['directory_version_artifact_id'],
             'model_status': 'enabled' if enabled else 'pending_prompt_approval', 'replies': replies,
-            'judgments': judgments, 'edits': edits, 'pending': pending, 'candidates': candidates}
+            'judgments': judgments, 'edits': edits, 'paths': applied_paths, 'pending': pending, 'candidates': candidates,
+            'removed_paths': removed_paths, 'removed_original_paths': [list(original_paths[node_id])
+                for node_id, action in changes.items() if action == 'remove'], 'lifted_paths': lifted_paths, 'divisions': divisions}
+        self.record_cleanup('final_scope', result, [
+            {'path': list(path), 'kind': 'material', 'reason': '真实证明材料栏目'}
+            for edit in edits for path in edit.get('material_paths', ())])
         return result
 
+    def annotate_new_materials(self, current):
+        baseline = self.state['c_baseline']['directory_version_artifact_id']
+        existing = {node['node_id'] for node in self.artifacts.get(baseline)['nodes']}
+        nodes = self.artifacts.get(current['directory_version_artifact_id'])['nodes']
+        sources = {category: self.sources(category) for category in 'ABC'}
+        edits = list(final_scope.material_annotations(nodes, sources, existing))
+        return self.edit_directory(current, 'directory_new_materials', edits, sources)
+
     async def directory(self):
+        if self.config.directory_route == 'writeup':
+            return
         current = self.state['draft']
         if not current or not current.get('directory_version_artifact_id'):
             return
         initial = current['directory_version_artifact_id']
-        initial_roots = parse(current['text'], allow_flat=True).roots
+        before_cleanup = self.state.get('final_scope', {}).get('input_version', initial)
+        initial_roots = parse(self.history.render_version(before_cleanup), allow_flat=True).roots
         old_aliases = self.correspondences(initial_roots)
         old_paths = {None: ()}
-        for node in self.artifacts.get(initial)['nodes']:
+        for node in self.artifacts.get(before_cleanup)['nodes']:
             old_paths[node['node_id']] = (*old_paths[node['parent_id']], node['title'])
-        current = await self.finalize_scope(current)
+        if self.state.get('c_baseline') and initial != self.state['c_baseline']['directory_version_artifact_id']:
+            current = self.annotate_new_materials(current)
         roots = parse(current['text'], allow_flat=True).roots
         version_nodes = self.artifacts.get(current['directory_version_artifact_id'])['nodes']
         parent_paths = {None: ()}
@@ -577,9 +764,14 @@ class OverallRunner(CollaborativeRunner):
                 raise ValueError('不同业务流程的阶段产物不能静默复用')
             if imported['data']['stage'] == 'candidates':
                 raise ValueError('候选阶段不导入；请使用organized或后续阶段')
+            imported_state = imported['data']['payload']['state']
+            if imported['data']['stage'] in {'draft', 'directory'} and (
+                    self.config.directory_route == 'writeup' or imported_state.get('directory_route') == 'writeup'):
+                raise ValueError('目录补写从 expanded 或更早阶段新建运行')
             if target <= OVERALL_STAGES.index(imported['data']['stage']):
                 raise ValueError('终点必须在导入阶段之后')
             import_id = archive.import_input(imported)
+            imported = {'data': imported['data']}
             document = Document.model_validate(self.artifacts.get(imported['data']['document_artifact_id']))
         if resume:
             old_config = dict(previous.get('config_snapshot', {}))
@@ -604,6 +796,7 @@ class OverallRunner(CollaborativeRunner):
         snapshot = self.artifacts.put('runtime_source', {'files': source_files})
         self.manifest = {'run_id': previous['run_id'] if previous else identity('run_', [str(self.run_dir), now()]),
             'flow_version': FLOW_VERSION, 'code_version': __version__, 'rules_version': RULES_VERSION,
+            'directory_route': self.config.directory_route,
             'source_identity': signature, 'source_snapshot_artifact_id': snapshot, 'prompt_identity': prompts,
             'config_snapshot': self.config.model_dump(mode='json'), 'document_artifact_id': document_id,
             'stage_import_id': import_id, 'status': 'running', 'stage': 'location',
@@ -630,6 +823,9 @@ class OverallRunner(CollaborativeRunner):
                 self.extraction.selected = data['payload']['located_ranges']
                 selection = data['selection_artifact_id']
                 start = OVERALL_STAGES.index(data['stage'])
+                if data['stage'] == 'organized':
+                    scoped = map(self.adaptive.scope_a, self.state['organized']['A'])
+                    self.state['organized']['A'] = [item for item in scoped if not item.get('no_content')]
                 if data['payload'].get('head_version') and not self.history.head('main'):
                     self.history.seed('main', data['payload']['head_version'])
                 ranges = []
@@ -641,6 +837,7 @@ class OverallRunner(CollaborativeRunner):
                             'missing_table_content'}:
                         self.unprocessed.append({'scope': 'upstream_reader', 'diagnostic': diagnostic})
                 ranges, selection = await self.extraction.locate()
+            self.state['directory_route'] = self.config.directory_route
             async def organized_stage():
                 async def one(located):
                     return await self.organize(located, selection)
@@ -668,7 +865,8 @@ class OverallRunner(CollaborativeRunner):
                 checkpoints.append(archive.save(stage, payload, document_id=document_id, selection_id=selection,
                     provenance=self.manifest, parents=dependencies))
             current = next((self.state.get(k) for k in ('presented', 'draft', 'expanded', 'technical', 'framework') if self.state.get(k)), None)
-            status = 'incomplete' if self.unprocessed else 'completed_with_issues' if self.issues else 'completed'
+            issues = [*self.issues, *self.state.get('material_requirement_pending', [])]
+            status = 'incomplete' if self.unprocessed else 'completed_with_issues' if issues else 'completed'
             presentation_tasks = {'G08', final_scope.TASK}
             analysis_failed = any(x.get('processing_failed') or x.get('blocked')
                 for values in self.state['analyses'].values() for x in values)
@@ -684,14 +882,15 @@ class OverallRunner(CollaborativeRunner):
                 'directory_state': 'initial_draft' if stage4_completed else 'stage_draft',
                 'directory_version_artifact_id': current.get('directory_version_artifact_id') if current else None,
                 'organized': {c: '\n\n'.join(x['text'] for x in xs) for c, xs in self.state['organized'].items()},
-                'state': self.state, 'issues': self.issues, 'unprocessed_ranges': self.unprocessed,
+                'state': self.state, 'issues': issues, 'unprocessed_ranges': self.unprocessed,
                 'stages': self.stages, 'checkpoints': checkpoints, 'tree_decisions': self.tree_decisions,
                 'located_ranges': self.extraction.selected, 'stage_import_id': import_id,
-                'completion_scope': '整体目录初稿；未作整轮语义审阅或修订',
+                'completion_scope': ('固定目录及 C 原文补写；语义质量待逐项验收' if self.config.directory_route == 'writeup'
+                                     else '整体目录初稿；未作整轮语义审阅或修订'),
                 'presentation': self.state.get('presentation')}
             result_id = self.artifacts.put('run_result', result, parents=self.refs(result) + [document_id, selection, snapshot])
             self.manifest.update(status=status, stage='finished', finished_at=now(), result_artifact_id=result_id,
-                                 unprocessed_ranges=self.unprocessed, issue_count=len(self.issues), model_stats=self.executor.stats)
+                                 unprocessed_ranges=self.unprocessed, issue_count=len(issues), model_stats=self.executor.stats)
             self.save_manifest()
             return result
         except BaseException as exc:

@@ -72,6 +72,16 @@ def test_mandatory_peer_list_does_not_make_one_peer_the_parent():
     assert render(roots) == '概述\n实施方案\n  运维规划\n产品介绍\n  设备清单'
 
 
+def test_a_format_recovery_excludes_supplied_proofs_and_numbered_instructions():
+    raw = [source('投标文件的技术部分中必须包括的内容\n1. 技术要求响应及偏离表（格式见附件2）\n'
+                  '2. 人员证明材料（加盖公章）\n3. 项目实施方案\n4. 资格证明文件', ident='format'),
+           source('1. 售后服务安排\n2. 技术服务能力', ['三、响应文件的编制'], ident='instructions')]
+    roots = nodes('项目实施方案')
+    changes, pending = repair_format(roots, format_basis([], raw))
+    assert not pending and [entry['action'] for entry in changes] == ['restore_missing']
+    assert render(roots) == '技术要求响应及偏离表（格式见附件2）\n项目实施方案'
+
+
 def test_document_shell_lift_keeps_technical_branch_and_rebases_removals():
     roots = nodes('竞争性谈判响应文件\n  附件三、开标一览表\n  服务方案\n    验收计划\n  技术响应表')
     scoped, actions = clean_scope(roots, [])

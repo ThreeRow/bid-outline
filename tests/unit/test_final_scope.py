@@ -2,7 +2,8 @@ from contextlib import closing
 
 from bid_outline.model.directory_labels import display_label, title_notes
 from bid_outline.model.text_directory import parse
-from bid_outline.workflow.final_scope import inspect, parse_judgments
+from bid_outline.workflow.directory_cleanup import inspect, material_only, material_requirements, versioned_actions
+from bid_outline.workflow.final_scope import parse_judgments
 from bid_outline.storage import ArtifactStore, RunRepository, VersionConflict
 from bid_outline.storage.directory_history import DirectoryHistory
 import pytest
@@ -27,20 +28,18 @@ def test_scope_cuts_multiple_branches_but_preserves_mixed_and_technical_proofs(t
         sources = {'C': [record('须提供设备检测报告，报告结论需标明合格。', ['技术要求'])]}
         changes, candidates, _ = inspect(nodes, parse(text).roots, sources, [])
         assert {e['node_id'] for e in changes if e['action'] == 'remove'} == {
-            ids[x] for x in ('分项报价表', '法人代表授权书', '营业执照')}
-        assert {c['node_id'] for c in candidates} >= {ids['投标资格与项目团队承诺'], ids['制造商授权书']}
+            ids[x] for x in ('分项报价表', '法人代表授权书', '资格证明文件')}
+        assert ids['投标资格与项目团队承诺'] in {c['node_id'] for c in candidates}
         first = ledger.edit('main', 'final_scope', root, expected_parent=base, edits=changes)
         assert ledger.edit('main', 'final_scope', root, expected_parent=base, edits=changes) == first
         version = first['version_artifact_id']
         saved = {node['title']: node for node in artifacts.get(version)['nodes']}
         assert saved['其他相关文件']['node_id'] == ids['其他相关文件']
         assert saved['其他相关文件']['parent_id'] is None
-        assert saved['设备检测报告']['material_requirement']['kind'] == 'real_material_required'
-        assert saved['电源检测报告']['material_requirement']['kind'] == 'real_material_required'
-        assert saved['报告编号']['hide_in_directory']
+        assert 'material_requirement' not in saved['设备检测报告']
         assert '报告编号' in ledger.render_version(version)
         visible = ledger.render_version(version, numbered=True, display=True)
-        assert '报告编号' not in visible and '1.1.1.1 报告结论' in visible and '1.1.1.2 电源检测报告' in visible
+        assert '1.1.1.1 报告编号' in visible and '1.1.1.3 电源检测报告' in visible
         assert '配置清单（不含报价）' in visible
         with pytest.raises(VersionConflict):
             ledger.edit('main', 'stale', root, expected_parent=base, edits=changes)
@@ -70,7 +69,7 @@ def test_model_cannot_delete_on_title_only_or_quote_an_unrelated_phrase():
     assert parse_judgments('1：保留：保留原项\n1：删除：依据 1，仅用于资格审查。', group) == {}
 
 
-def test_explicit_technical_format_and_source_linked_proof_override_administration(tmp_path):
+def test_explicit_format_is_protected_and_source_linked_proof_is_retained_as_evidence(tmp_path):
     text = '项目实施方案\n  法人代表授权书\n  报价表\n其他相关文件\n  制造商授权书'
     artifacts = ArtifactStore(tmp_path)
     with closing(RunRepository(tmp_path)) as repo:
@@ -81,13 +80,36 @@ def test_explicit_technical_format_and_source_linked_proof_override_administrati
         refs = {'A': [record('1. 报价表', ['技术文件'])],
                 'B': [record('项目实施方案：提供法人代表授权书。')]}
         actions, _, _ = inspect(nodes, parse(text).roots, refs, [])
-        marked = {a['node_id'] for a in actions if a['action'] == 'annotate' and 'material_requirement' in a['fields']}
         ids = {n['title']: n['node_id'] for n in nodes}
-        assert all(a['action'] != 'remove' for a in actions)
-        assert ids['法人代表授权书'] in marked
+        assert {a['node_id'] for a in actions if a['action'] == 'remove'} == {
+            ids['法人代表授权书'], ids['制造商授权书']}
+        version = ledger.edit('main', 'clean', root, expected_parent=base, edits=actions)['version_artifact_id']
+        removed = [{'path': list(path), 'kind': 'material'} for action in actions for path in action.get('material_paths', [])]
+        retained, pending = material_requirements(parse(ledger.render_version(version)).roots, refs, [], removed)
+        assert [(r['path'], r['text']) for r in retained] == [(['项目实施方案'], refs['B'][0]['text'])]
+        assert [item['path'][-1] for item in pending] == ['制造商授权书']
 
 
 def test_model_cannot_quote_only_the_administrative_half_of_shared_scope():
     refs = {'node_id': 'a', 'can_delete': True, 'records': [{'category': 'A', **record(
         '工作经历证明仅用于资格审查，但技术评分仍需提供该证明。')}]}
     assert parse_judgments('1：删除：依据 1，工作经历证明仅用于资格审查', [(1, refs)]) == {}
+
+
+def test_material_classification_keeps_technical_topics_and_authored_reports():
+    for title in ('资格证书', '拟派人员名单', '项目经理简历', '类似软件开发项目工作经验证明', '系统规划与管理师证书',
+                  '资格证书（网络工程师、系统集成项目管理工程师、系统分析师）'):
+        assert material_only(title)
+    for title in ('项目团队', '人员组织', '职责分工', '项目团队与资格证书', '履约方案及资质证明'):
+        assert not material_only(title)
+    assert material_only('设备检测报告', [record('提交第三方出具的设备检测报告复印件。')])
+    assert not material_only('设备检测报告', [record('项目验收时出具设备检测报告。')])
+
+
+def test_draft_lifts_with_same_visible_title_leave_both_shells():
+    outline = [(('附件',), {'node_id': 'a', 'parent_id': None, 'title': '附件'}),
+               (('附件', '服务方案'), {'node_id': 'b', 'parent_id': 'a', 'title': '服务方案'}),
+               (('目录',), {'node_id': 'c', 'parent_id': None, 'title': '目录'}),
+               (('目录', '服务方案'), {'node_id': 'd', 'parent_id': 'c', 'title': '服务方案'})]
+    edits, pending = versioned_actions(outline, [{'path': [shell], 'action': '提升子项'} for shell in ('附件', '目录')])
+    assert edits == [] and len(pending) == 2

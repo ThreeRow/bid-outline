@@ -2,13 +2,14 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from bid_outline.model.directory_labels import label_key, normalized, semantic_key
+from bid_outline.model.directory_labels import label_key, normalized, semantic_key, without_attachment_reference
 from bid_outline.model.text_directory import paths, render
-from .framework_support import role
+from .directory_cleanup import NUMBERED, role
 from .stage4_evidence import LIMIT
 
 
-def merge_whole(previous, candidate, *, correspondences=(), proofs=(), conditional=(), removed_scope=()):
+def merge_whole(previous, candidate, *, correspondences=(), proofs=(), conditional=(), removed_scope=(),
+                transparent_scope=(), protected_forms=()):
     roots = deepcopy(previous)
     old = list(paths(roots))
     locations = defaultdict(list)
@@ -17,18 +18,26 @@ def merge_whole(previous, candidate, *, correspondences=(), proofs=(), condition
     original = {id(node): path for path, node in old}
     echoed = {path for path, _ in paths(candidate)}
     proof_owners = defaultdict(set)
-    excluded = {tuple(map(label_key, path)) for path in removed_scope}
+    def scope_key(path):
+        return tuple(label_key(without_attachment_reference(NUMBERED.sub('', title))) for title in path)
+    excluded = {scope_key(path) for path in removed_scope}
+    transparent = {scope_key(path) for path in transparent_scope}
+    forms = set(map(tuple, protected_forms))
     for evidence in proofs:
         if evidence['path']:
             proof_owners[label_key(evidence['proof'])].add(tuple(evidence['path']))
     touched, additions, pending = set(), [], []
 
-    def walk(group, nodes, parent=()):
+    def walk(group, nodes, parent=(), candidate_parent=()):
         counts = Counter(semantic_key(node.title) for node in nodes)
         for incoming in nodes:
             sig = semantic_key(incoming.title)
             label = sig[0]
             path = (*parent, incoming.title)
+            original_path = (*candidate_parent, incoming.title)
+            if scope_key(original_path) in transparent:
+                walk(group, incoming.children, parent, original_path)
+                continue
             same = [node for node in group if semantic_key(node.title) == sig]
             if not same:
                 aliases = [entry['a_path'] for entry in correspondences if label_key(entry['b_title']) == label]
@@ -44,11 +53,11 @@ def merge_whole(previous, candidate, *, correspondences=(), proofs=(), condition
                     pending.append({'path': path, 'reason': '已有证明归属待核，未扩大该分支'})
                     continue
                 touched.add(id(target))
-                if role(target.title) == 'form':
+                if role(target.title) == 'form' or (*parent, target.title) in forms:
                     if incoming.children and render(incoming.children) != render(target.children):
                         pending.append({'path': (*parent, target.title), 'reason': '已有独立表单不扩写'})
                 else:
-                    walk(target.children, incoming.children, (*parent, target.title))
+                    walk(target.children, incoming.children, (*parent, target.title), original_path)
                 continue
             kind = role(incoming.title)
             if kind == 'shell' or (kind == 'technical_container' and not parent and group and incoming.children):
@@ -60,9 +69,9 @@ def merge_whole(previous, candidate, *, correspondences=(), proofs=(), condition
                         pending.append({'path': path, 'reason': '技术容器无法唯一映射'})
                         continue
                     touched.add(id(options[0]))
-                    walk(options[0].children, incoming.children, (options[0].title,))
+                    walk(options[0].children, incoming.children, (options[0].title,), original_path)
                 else:
-                    walk(group, incoming.children, parent)
+                    walk(group, incoming.children, parent, original_path)
                 continue
             owners = proof_owners[label]
             owner = next((p for p in owners if parent[:len(p)] == p), None)
@@ -70,9 +79,9 @@ def merge_whole(previous, candidate, *, correspondences=(), proofs=(), condition
                 pending.append({'path': path, 'reason': '评分证明不属于此评分对象', 'owners': sorted(owners)})
                 continue
             if kind == 'nontechnical':
-                pending.append({'path': path, 'reason': '明确非技术栏目'})
+                pending.append({'path': path, 'reason': '明确非技术栏目', **({'proof_owner': owner} if owner else {})})
                 continue
-            if tuple(map(label_key, path)) in excluded:
+            if scope_key(path) in excluded or scope_key(original_path) in excluded:
                 pending.append({'path': path, 'reason': '技术范围阶段已明确剔除'})
                 continue
             terms = {normalized(term) for term in LIMIT.findall(incoming.title)}
@@ -100,7 +109,7 @@ def merge_whole(previous, candidate, *, correspondences=(), proofs=(), condition
             locations[label].append(path)
             additions.append(path)
             if kind != 'form':
-                walk(created.children, incoming.children, path)
+                walk(created.children, incoming.children, path, original_path)
             elif incoming.children:
                 pending.append({'path': path, 'reason': '独立表单内容未自动扩写'})
     walk(roots, candidate)

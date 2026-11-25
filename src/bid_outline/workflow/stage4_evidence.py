@@ -13,7 +13,7 @@ LIMIT = re.compile(r'\d+(?:\.\d+)?\s*(?:个工作日|工作日|小时|分钟|秒
 CONDITION = re.compile(r'(?:^|[。；\n])\s*((?:仅|只|限于)[^。；，：:\n]{2,28})[：:]')
 
 
-def source_units(document, selected, document_id, category):
+def source_units(document, selected, document_id, category, *, whole_tables=False):
     ranges = {eid: r['range_id'] for r in selected if r['category'] == category for eid in r.get('element_ids', [])}
     records = []
     lead = None
@@ -28,7 +28,7 @@ def source_units(document, selected, document_id, category):
             lead = None
         shared = [lead['text']] if lead else []
         shared_sources = [lead['source']] if lead else []
-        rows = e.metadata.get('table_rows') if category != 'A' else None
+        rows = e.metadata.get('table_rows') if category != 'A' and not whole_tables else None
         if rows and all(isinstance(row.get('text'), str) for row in rows):
             headers = list(dict.fromkeys(row['text'] for row in rows if row.get('header') and row['text'].strip()))
             header_sources = [row.get('cell_ids', []) for row in rows if row.get('header')]
@@ -145,8 +145,9 @@ def proof_requirements(roots, records, correspondences=()):
     return requirements
 
 
-def missing_proofs(roots, requirements):
+def missing_proofs(roots, requirements, retained=()):
     positions = [path for path, _ in paths(roots)]
-    return [r for r in requirements if not r['path'] or not any(
+    return [r for r in requirements if not r['path'] or not (any(
         path[:len(r['path'])] == r['path'] and len(path) > len(r['path']) and label_key(r['proof']) == label_key(path[-1])
-        for path in positions)]
+        for path in positions) or any(row['category'] == 'B' and tuple(row['path']) == tuple(r['path'])
+            and row['source'] == r['source'] and row['text'] == r['quote'] for row in retained))]

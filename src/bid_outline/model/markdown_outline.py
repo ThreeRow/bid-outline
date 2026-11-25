@@ -12,13 +12,12 @@ def format_input_tree(text):
     tree = parse(text, allow_flat=True)
     if tree.status != 'parse' or tree.depth > 6:
         return text  # Preserve the complete existing tree if it cannot be represented.
+    return render_headings(tree.roots)
 
-    def lines(nodes, level=1):
-        for node in nodes:
-            yield '#' * level + ' ' + node.title
-            yield from lines(node.children, level + 1)
 
-    return '\n'.join(lines(tree.roots))
+def render_headings(nodes, level=1):
+    return '\n'.join('#' * level + ' ' + node.title +
+                     ('\n' + render_headings(node.children, level + 1) if node.children else '') for node in nodes)
 
 
 def validate_repair(previous, candidate, response):

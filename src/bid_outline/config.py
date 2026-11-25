@@ -35,6 +35,7 @@ class AppConfig(BaseModel):
     split_target_tokens: int = Field(2500, gt=0)
     extraction_mode: Literal['direct', 'anchors'] = 'direct'
     directory_assistance: bool = True
+    directory_route: Literal['standard', 'writeup'] = 'standard'
     local_context_chars: int = Field(1200, gt=0)
     stop_after: Literal['candidates', 'organized', 'framework', 'technical', 'analyzed', 'expanded', 'draft',
                         'evaluation', 'merged', 'supplemented', 'directory'] = 'directory'

@@ -1,42 +1,15 @@
 """Small, auditable repairs to the stage-four framework."""
 from collections import Counter, defaultdict
-from dataclasses import replace
 import re
 
 from bid_outline.model.directory_labels import fields, label_key, semantic_key
 from bid_outline.model.text_directory import Heading, parse, paths
+from .directory_cleanup import NUMBERED, a_directory_scope, role
+from .directory_cleanup import clean_scope as clean_scope, excluded_scope_paths as excluded_scope_paths
 
 
-SHELL = re.compile(r'(?:(?:投标文件|响应文件|技术标|技术部分|技术文件)?目录|附件)')
-DOCUMENT_ROOT = re.compile(r'(?:[\u4e00-\u9fff]{2,20}(?:政府)?采购)?(?:投标文件|(?:竞争性磋商|竞争性谈判|询价)?响应文件)(?:\((?:技术商务|商务技术|技术)部分\))?|投标文件的?组成')
-ANNEX_LABEL = re.compile(r'^附件[一二三四五六七八九十百]+[、.:：]\s*')
-CONTAINER = re.compile(r'技术(?:标部分|标文件|部分|标|文件|响应文件)')
-NONTECH = re.compile(r'投标函|响应函|开标(?:\(报价\))?一览表|(?:投标|响应)?(?:分项|明细)?报价(?:明细|一览)?表|'
-    r'工程量清单报价表|投标保证金|(?:普通|一般)?资格证明(?:文件)?|营业执照|'
-    r'(?:法人|法定代表人)(?:\(或单位负责人\))?授权书|商务(?:要求|条款|条件)?(?:响应及偏离|响应|偏离)表|'
-    r'信用中国(?:网站截图)?|合同文本|投标人须知(?:前附表)?|投标申请及声明|磋商申请及声明|'
-    r'资格(?:性)?审查(?:内容|资料|文件)|价格扣除证明文件|无重大违法记录声明|中小企业声明函|'
-    r'法定代表人授权委托书|(?:评审|评分)索引表|(?:投标|响应)文件主要目录')
-FORM = re.compile(r'(?:技术[^、，；]{0,20}(?:偏离|响应|对照)表|设备配置清单|供货一览表|标的[^、，；]{0,10}一览表)(?:\(不含报价\))?')
-TECH = re.compile(r'技术|实施|施工|验收|培训|设备|售后|运维|配置|测试|交付|部署|项目(?:经理|团队|人员|配备)|检测|履约|联调|优于采购需求')
-MIXED = re.compile(r'基本文件|商务|资格|资信|信用|合同|报价|开标|保证金|须知')
-NUMBERED = re.compile(r'^\s*(?:[一二三四五六七八九十百]+[、．.]|[（(][一二三四五六七八九十百\d]+[）)]|'
-    r'\d+(?:[.．]\d+)*[、．.)]|[a-zA-Z]\d+[、．.])\s*')
-
-
-def role(title):
-    key = ANNEX_LABEL.sub('', label_key(title))
-    if SHELL.fullmatch(key) and not fields(title).get('attachment_number'):
-        return 'shell'
-    if CONTAINER.fullmatch(key):
-        return 'technical_container'
-    if NONTECH.fullmatch(key):
-        return 'nontechnical'
-    if FORM.fullmatch(key):
-        return 'form'
-    if TECH.search(key) and (not MIXED.search(key) or '不含报价' in key):
-        return 'technical'
-    return 'ambiguous'
+A_FORMAT_SECTION = re.compile(r'(?:(?:投标|响应)文件(?:的)?(?:技术部分)?(?:格式|模板)|'
+                              r'技术(?:标部分|标|部分|文件)(?:格式|模板)?|基本目录)$')
 
 
 def matches(candidate, specified):
@@ -70,12 +43,15 @@ def format_basis(organized, originals):
                 toc.append((title, source['source']['element_ids']))
             if m := re.fullmatch(r'([A-Za-z])(\d+)[、．.]\s*(.+)', line.strip()):
                 by_section[tuple(source['source']['section_path'])].append((m[1], int(m[2]), title, source['source']['element_ids']))
-        if sum(bool(NUMBERED.match(line)) for line in text.splitlines()) >= 2:
+        raw_lines = text.splitlines()
+        nonempty = [line for line in raw_lines if line.strip()]
+        if (any(A_FORMAT_SECTION.search(label_key(part)) for part in source['source']['section_path'])
+                and len(nonempty) >= 2 and all(NUMBERED.match(line) and not re.search(r'[。；;]', line)
+                                               for line in nonempty)):
             inventories.append((text, source['source']['element_ids'], None))
         # A mandatory list embedded in a form can enumerate peer headings.
         # A fresh 1..N run ends at the first non-list line; ordinary numbered
         # prose elsewhere in the same form does not establish directory edges.
-        raw_lines = text.splitlines()
         for i, raw in enumerate(raw_lines):
             if not re.search(r'(?:投标|响应)文件的技术部分中?(?:必须|应当|应)包括的内容|技术(?:标|文件|部分)(?:中)?(?:必须|应当|应)包括(?:的内容)?', raw):
                 continue
@@ -108,7 +84,8 @@ def format_basis(organized, originals):
         if tree.status != 'parse':
             continue
         local = []
-        for path, _ in wrapped(tree.roots):
+        scoped_roots, _ = a_directory_scope(tree.roots, originals)
+        for path, _ in wrapped(scoped_roots):
             title = path[-1]
             kind = role(title)
             if not structure and kind not in {'technical', 'form', 'technical_container'} and not any(
@@ -270,64 +247,3 @@ def bound_formats(roots, inventories):
                                 for p in all_paths) == 1 for r in matching):
             result.append({'path': path, 'records': matching})
     return result
-
-
-def clean_scope(roots, bindings):
-    protected = {tuple(r['path']) for r in bindings}
-    actions = []
-    def guarded(node, path):
-        return (path in protected or role(node.title) in {'technical', 'technical_container', 'form'} or
-                any(guarded(n, (*path, n.title)) for n in node.children))
-    def walk(nodes, parent=()):
-        for node in nodes:
-            path = (*parent, node.title)
-            kind = role(node.title)
-            within_document = any(DOCUMENT_ROOT.fullmatch(label_key(part)) for part in parent)
-            purpose = re.sub(r'\((?:格式)?见附件[\d一二三四五六七八九十-]+\)$', '', ANNEX_LABEL.sub('', label_key(node.title)))
-            # Exact administrative labels only; a mention of '资格' or '报价'
-            # inside a technical deliverable is not enough to prune it.
-            administrative = within_document and bool(re.fullmatch(
-                r'资格性和符合性检查响应对照?表|投标承诺函|具备履行合同所必需的设备和专业技术能力的声明(?:格式及证明材料)?', purpose))
-            if within_document and (administrative or NONTECH.fullmatch(purpose)) and path not in protected and not any(
-                    guarded(n, (*path, n.title)) for n in node.children):
-                actions.append({'path': list(path), 'action': '剔除', 'actor': 'program', 'reason': '全文格式中的通用手续'})
-                continue
-            if kind == 'nontechnical' and not guarded(node, path):
-                actions.append({'path': list(path), 'action': '剔除', 'actor': 'program'})
-                continue
-            children = node.children if kind == 'form' else list(walk(node.children, path))
-            document_shell = not parent and bool(children) and DOCUMENT_ROOT.fullmatch(label_key(node.title))
-            list_shell = within_document and purpose in {'基本目录', '主要目录'}
-            if (kind == 'shell' or document_shell or list_shell) and path not in protected:
-                outside = {semantic_key(other.title) for other in nodes if other is not node}
-                keys = [semantic_key(child.title) for child in children]
-                if not outside.intersection(keys) and len(keys) == len(set(keys)):
-                    actions.append({'path': list(path), 'action': '提升子项', 'actor': 'program'})
-                    yield from children
-                    continue
-                yield replace(node, children=children)
-            else:
-                yield replace(node, children=children)
-    def visible(nodes):
-        for node in nodes:
-            if role(node.title) == 'technical_container' and node.children and not any(
-                    node.title in binding for binding in protected):
-                actions.append({'path': [node.title], 'action': '提升子项', 'actor': 'program', 'reason': '未指定的技术展示容器'})
-                yield from node.children
-            else:
-                yield node
-    return list(visible(walk(roots))), actions
-
-
-def excluded_scope_paths(actions):
-    """Project removals through later wrapper lifts and root renames."""
-    removed = []
-    for action in actions:
-        path = tuple(action['path'])
-        if action['action'] == '剔除':
-            removed.append(path)
-        elif action['action'] in {'提升子项', '改名'}:
-            replacement = path[:-1] if action['action'] == '提升子项' else (*path[:-1], action['new_title'])
-            removed.extend(p for old in tuple(removed) if old[:len(path)] == path
-                           and (p := (*replacement, *old[len(path):])) != old)
-    return removed

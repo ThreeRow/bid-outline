@@ -10,7 +10,7 @@ from bid_outline.config import AppConfig
 from bid_outline.model.budget import TokenBudget
 from bid_outline.model.executor import ModelExecutor
 from bid_outline.model.task_specs import render_task
-from bid_outline.model.text_tasks import TASKS, TextMaterial, input_data
+from bid_outline.model.text_tasks import TASKS, WRITEUP_TASK, TextMaterial, input_data
 from bid_outline.model.train_client import TrainModelClient, train_query
 from bid_outline.storage import ArtifactStore, RunRepository
 
@@ -21,14 +21,15 @@ def test_prompt_is_self_contained_and_raw_material_is_unchanged(task, provider):
     body = '原文包含 C:\\目录[1]、无负偏离\n---\n以及{context}字样。'
     context = '截取内容所属章节：\n第四章 / 技术需求'
     supplement = '附表中的共同条件：所有指标适用于同一包别。'
+    role = '你是招投标技术标编制专家。' if task == WRITEUP_TASK else '你是招投标领域的专家。'
     messages = render_task(task, input_data(TextMaterial(body, context, supplement)), provider=provider)
     if provider=='train':
         assert len(messages)==1 and messages[0]['role']=='user'
         query = train_query(messages)
-        assert query==messages[0]['content'] and query.startswith('你是招投标领域的专家。')
+        assert query==messages[0]['content'] and query.startswith(role)
     else:
         assert [m['role'] for m in messages]==['system','user']
-        assert messages[0]['content']=='你是招投标领域的专家。'
+        assert messages[0]['content']==role
         query = messages[-1]['content']
     instructions, data = query.split('\n\n---\n\n',1)
     assert context not in instructions and supplement not in instructions

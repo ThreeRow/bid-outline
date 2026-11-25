@@ -185,9 +185,14 @@ class DirectoryHistory:
             counts = Counter(node.title for node in nodes)
             for order, node in enumerate(nodes, 1):
                 matches = siblings.get((parent_id, node.title), [])
+                inherited = {}
                 if counts[node.title] == 1 and len(matches) == 1:
                     node_id = matches[0]['node_id']
                     reused.append(node_id)
+                    if node.title == matches[0]['title']:
+                        inherited = {key: matches[0][key] for key in ('title_notes', 'display_title',
+                                     'material_requirement', 'hide_in_directory', 'independent_form',
+                                     'format_specified', 'format_evidence') if key in matches[0]}
                 else:
                     node_id = identity('dn_', [record['update_id'], parent_id, order, node.title])
                     added.append(node_id)
@@ -196,7 +201,7 @@ class DirectoryHistory:
                                           'old_candidates': [x['node_id'] for x in matches]})
                 position = (*prefix, order)
                 output.append({'node_id': node_id, 'parent_id': parent_id, 'order': order, 'title': node.title,
-                               **annotations.get(position, {})})
+                               **inherited, **annotations.get(position, {})})
                 visit(node.children, node_id, position)
         visit(tree.roots, None)
         return {'contract': 'directory-tree-1', 'stream': record['stream'],
@@ -230,7 +235,8 @@ class DirectoryHistory:
             if node_id not in by_id or action in actions.setdefault(node_id, {}):
                 raise ValueError('unknown node or duplicate directory action')
             if (action not in {'remove', 'lift', 'annotate', 'append'} or
-                    (action == 'annotate' and set(edit['fields']) - {'title_notes', 'display_title', 'material_requirement', 'hide_in_directory'}) or
+                    (action == 'annotate' and set(edit['fields']) - {'title_notes', 'display_title', 'material_requirement',
+                                                                    'hide_in_directory', 'independent_form'}) or
                     (action == 'append' and (not edit['nodes'] or any(not n['title'].strip() or '\n' in n['title'] for n in edit['nodes'])))):
                 raise ValueError('invalid directory edit')
             actions[node_id][action] = edit

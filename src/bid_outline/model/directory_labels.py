@@ -2,6 +2,12 @@
 import re
 import unicodedata
 
+ATTACHMENT_REFERENCE = re.compile(r'\s*[（(]\s*(?:格式\s*)?见\s*附件\s*([\d一二三四五六七八九十百]+(?:[-－—–.][\d一二三四五六七八九十百]+)*)\s*[）)]\s*$')
+MATERIAL = re.compile(r'(?:营业执照|[\w/·-]{0,70}?(?:证书|检测报告|检验报告|测试报告|审计报告|授权书|授权函|社保缴纳证明|验收记录))'
+                      r'(?:复印件|扫描件|原件)?')
+MATERIAL_PAIR = re.compile(r'(.{2,55}?(?:证书|报告|证明|授权书)(?:复印件|扫描件|原件)?)(?:及|和|与|、)(.+)')
+MATERIAL_SUFFIX = re.compile(r'\((?:原件|复印件|扫描件|加盖公章|复印件加盖公章|扫描件加盖公章|如需|如适用|如有|[^()]{0,14}(?:级|星)及以上)\)$')
+
 
 def normalized(text):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', text)).casefold()
@@ -37,6 +43,18 @@ def label_key(title):
 def semantic_key(title):
     data = fields(title)
     return (label_key(title), data.get('attachment_number'), data.get('condition'), data.get('coverage_note'))
+
+
+def without_attachment_reference(title):
+    return ATTACHMENT_REFERENCE.sub('', title)
+
+
+def material_name(key):
+    """Recognize a supplied certification, report or other document by its normalized title."""
+    key = MATERIAL_SUFFIX.sub('', key)
+    if pair := MATERIAL_PAIR.fullmatch(key):
+        return bool(MATERIAL.fullmatch(pair[1]) and MATERIAL.fullmatch(pair[2]))
+    return bool(MATERIAL.fullmatch(key))
 
 
 # Presentation only. Keep these notes out of matching/merging keys.

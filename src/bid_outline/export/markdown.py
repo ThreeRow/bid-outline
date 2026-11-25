@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from pathlib import Path
 from uuid import uuid4
+
+from bid_outline.model.markdown_writeup import headings
 
 
 def write_atomic(path: Path, content: str) -> None:
@@ -16,6 +19,26 @@ def write_atomic(path: Path, content: str) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, path)
+
+
+def writeup_review(nodes):
+    positions = {None: ()}
+    children = Counter()
+    directory, sections = [], []
+    for path, node in headings(nodes):
+        parent = node['parent_id']
+        if node.get('hide_in_directory') or parent not in positions:
+            continue
+        children[parent] += 1
+        position = (*positions[parent], children[parent])
+        positions[node['node_id']] = position
+        number = '.'.join(map(str, position))
+        directory.append('  ' * (len(position) - 1) + f'{number} {node["title"]}')
+        if notes := node.get('writing_notes'):
+            label = ' / '.join(path)
+            sections.extend([f'## {number} {label}', *(note['text'] for note in notes)])
+    body = sections or ['本次没有已采用的 C 补写正文。']
+    return '\n'.join(directory), '\n\n'.join(['# C 节点补写正文', *body])
 
 
 def export_result(result: dict, output: Path) -> dict[str, str]:
@@ -29,7 +52,13 @@ def export_result(result: dict, output: Path) -> dict[str, str]:
         if presentation:
             text = presentation['markdown']
             label = '阶段4目录初稿（未作语义验收）'
-        route = (result.get('state') or {}).get('c_generation_route', {})
+        state = result.get('state') or {}
+        writeup = state.get('directory_writeup')
+        if writeup:
+            directory, writing_notes = writeup_review(writeup['handoff']['nodes'])
+            text = f'```text\n{directory}\n```'
+            label = '补写路线的固定目录（未作语义验收）'
+        route = state.get('c_generation_route', {})
         if route.get('route') == 'c_fallback':
             label = '生成路线：基于可用 C 分析起草（A/B 或上游仍有缺口）\n\n原因：' + '；'.join(route['reasons'])
         issues = result.get('issues', []) + result.get('unprocessed_ranges', [])
@@ -40,7 +69,11 @@ def export_result(result: dict, output: Path) -> dict[str, str]:
                 or '无执行问题记录；未进行全文漏提或目录语义检查。') + '\n',
             'provenance.json': json.dumps(result, ensure_ascii=False, indent=2) + '\n',
         }
-        if presentation:
+        if writeup:
+            files['directory.txt'] = directory + '\n'
+            files['directory_writeup.md'] = writing_notes + '\n'
+            files['directory_writeup.json'] = json.dumps(writeup['handoff'], ensure_ascii=False, indent=2) + '\n'
+        elif presentation:
             files['directory.txt'] = presentation['plain'] + '\n'
         if result.get('stop_after') in ('candidates', 'organized', 'evaluation'):
             files.pop('backbone.md')

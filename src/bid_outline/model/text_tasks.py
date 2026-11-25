@@ -5,6 +5,10 @@ import re
 
 REPLY_MARKER = re.compile(r'(?m)^[ \t]*【回复】[ \t]*[：:]?[ \t]*')
 
+WRITEUP_TASK = 'G07-C-WRITEUP'
+WRITEUP_PROTECTED_INSTRUCTION = ('资料列出的独立表单和须由投标人提供的材料栏目只保留标题。'
+                                 '涉及这些材料的证明要求写到原文能够明确对应的技术章节下。')
+
 TASKS = {
     'G01': ('形成评审框架依据', '03_framework'),
     'G02': ('融合格式与评审框架', '03_framework'),
@@ -14,6 +18,7 @@ TASKS = {
     'G06-B': ('按评审分析展开完整目录', '06_whole_generation'),
     'G07-C': ('按技术分析补充完整目录', '07_whole_supplement'),
     'G07-C-INIT': ('按技术分析形成初始目录', '07_whole_supplement'),
+    WRITEUP_TASK: ('按招标原文补写目录节点', '07_whole_supplement'),
     'G08': ('选择有原文依据的主观评价维度', '08_dimensions'),
     'G09-SCOPE': ('核对末端待定技术范围', '08_dimensions'),
     'R01': ('目录章节结构分析', '00_structure_repair'),
@@ -49,7 +54,7 @@ CATEGORY_CONTENT = {
           '合同中要求验收不合格后整改并重新报验，应保留。仅约定收到发票后十个工作日付款，可排除。'
           '付款条款中，供应商须提交月报、监测报告或取得成果验收的要求仍应保留，即使这些要求写成付款前提。'),
 }
-NO_CONTENT_TASKS = frozenset(TASKS) - {'E00'}
+NO_CONTENT_TASKS = frozenset(TASKS) - {'E00', WRITEUP_TASK}
 
 
 @dataclass(frozen=True)
@@ -59,12 +64,14 @@ class TextMaterial:
     context: str = ''
     supplement: str = ''
     feedback: str = ''
+    protected_paths: str = ''
 
 
 def input_data(material):
     if isinstance(material, TextMaterial):
         return {'material': material.body, 'material_context': material.context,
-                'supplementary_material': material.supplement, 'feedback': material.feedback}
+                'supplementary_material': material.supplement, 'feedback': material.feedback,
+                **({'protected_paths': material.protected_paths} if material.protected_paths else {})}
     return {'material': material}
 
 
@@ -91,6 +98,10 @@ def reply_body(task, text):
 
 def render(task, inputs, *, provider='openai'):
     prompt = (Path(__file__).with_name('prompts') / 'text' / f'{task}.txt').read_text(encoding='utf-8').strip()
+    if task == WRITEUP_TASK and inputs.get('protected_paths'):
+        prompt += '\n\n' + WRITEUP_PROTECTED_INSTRUCTION
+        inputs = {**inputs, 'supplementary_material': '\n\n'.join(filter(None, (
+            inputs.get('supplementary_material'), '仅保留标题的栏目\n' + inputs['protected_paths'])))}
     return render_prompt(prompt, inputs, provider=provider)
 
 

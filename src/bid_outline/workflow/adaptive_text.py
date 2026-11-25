@@ -1,9 +1,36 @@
 """Bounded processing of intermediate text, with full-request admission checks."""
 from bid_outline.model.packing import pack_items
-from bid_outline.model.markdown_outline import format_input_tree
+from bid_outline.model.markdown_outline import format_input_tree, render_headings
 from bid_outline.model.text_tasks import TextMaterial
-from bid_outline.model.text_directory import parse, render
+from bid_outline.model.text_directory import parse, paths, render
+from bid_outline.model.directory_labels import ATTACHMENT_REFERENCE, label_key, without_attachment_reference
 from .common import bounded_map, identity
+from .directory_cleanup import a_directory_scope
+
+
+def retain_format_references(previous, merged):
+    tree = parse(merged, allow_flat=True)
+    if tree.status != 'parse':
+        return merged
+
+    def key(title):
+        return label_key(without_attachment_reference(title))
+    refs, targets = {}, {}
+    for text in previous:
+        for path, node in paths(parse(text, allow_flat=True).roots):
+            if ATTACHMENT_REFERENCE.search(node.title):
+                refs.setdefault(tuple(map(key, path)), set()).add(node.title)
+    for path, node in paths(tree.roots):
+        targets.setdefault(tuple(map(key, path)), []).append(node)
+    changed = False
+    for path, cited in refs.items():
+        candidates = targets.get(path, [])
+        if len(cited) != 1 or len(candidates) != 1 or ATTACHMENT_REFERENCE.search(candidates[0].title):
+            continue
+        original, = cited
+        candidates[0].title += ATTACHMENT_REFERENCE.search(original)[0]
+        changed = True
+    return render(tree.roots) if changed else merged
 
 
 class AdaptiveText:
@@ -14,6 +41,23 @@ class AdaptiveText:
     def save(self, text, parents, **metadata):
         aid = self.runner.artifacts.put('text_fragment', {'text': text, **metadata}, parents=parents)
         return {'text': text, 'artifact_id': aid, **metadata}
+
+    def scope_a(self, item):
+        if item.get('no_content'):
+            return item
+        tree = parse(item['text'], allow_flat=True)
+        if tree.status != 'parse':
+            return item
+        sources = getattr(self.runner, 'sources', None)
+        roots, removed = a_directory_scope(tree.roots, sources('A') if sources else ())
+        if not removed:
+            return item
+        scoped = {key: value for key, value in item.items() if key != 'directory_version_artifact_id'}
+        text = render_headings(roots) if tree.depth <= 6 else render(roots)
+        scoped.update(self.save(text, [item['artifact_id']], a_scope_removals=removed))
+        if record_cleanup := getattr(self.runner, 'record_cleanup', None):
+            record_cleanup('A', scoped, removed)
+        return {**scoped, 'no_content': not roots}
 
     def split(self, task, item, wrap=lambda text: text, *, directory=False, context='', body_limit=None, request_only=False):
         """Lossless source slicing. Context never becomes owned output text."""
@@ -139,6 +183,8 @@ class AdaptiveText:
 
     async def consolidate(self, category, items, *, force=False):
         task = 'E03-' + category
+        if category == 'A':
+            items = map(self.scope_a, items)
         current = [x for x in items if not x.get('no_content')]
         if not current:
             return []
@@ -165,12 +211,19 @@ class AdaptiveText:
                     return group, True
                 result = await self.runner.attempt(task, material(group),
                     [x['artifact_id'] for x in group], f'{category}整合:{level}:{n}')
+                if category == 'A' and result and not result.get('no_content'):
+                    result = self.scope_a(result)
                 if result is None or result.get('no_content'):
                     if result:
                         self.runner.unprocessed.append({'task_type': task, 'scope': category,
                             'parents': [x['artifact_id'] for x in group] + [result['artifact_id']],
                             'error': '非空资料整合回复无；保留完整分册'})
                     return group, False
+                if category == 'A':
+                    restored = retain_format_references([x['text'] for x in group], result['text'])
+                    if restored != result['text']:
+                        dependencies = [result['artifact_id']] + [x['artifact_id'] for x in group]
+                        result = {**result, **self.save(restored, dependencies, format_references_restored=True)}
                 return [dict(result, consolidated=True,
                     output_over_threshold=not self.runner.perception_fits(task, result['text']))], True
             processed = await bounded_map(merge, list(enumerate(groups)),
