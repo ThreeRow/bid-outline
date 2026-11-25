@@ -34,12 +34,13 @@ def build_sections(blocks, candidates, decisions):
             previous.end_before_offset = offset
         section = Section(
             f"S{len(sections)+1:05d}",
-            block.text[offset:],
+            block.text[offset:candidate.end_offset],
             level,
             stack[-1].id if stack else None,
             block.id,
             None,
             start_offset=offset,
+            heading_end_offset=candidate.end_offset,
         )
         sections.append(section)
         stack.append(section)

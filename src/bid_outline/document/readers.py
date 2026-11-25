@@ -89,9 +89,11 @@ def read_document(path: Path, reader: str = 'reading') -> Document:
             sid = sections[sid].get('parent_id')
         return result
     elements = []
-    for order, fragment in enumerate(corrected['fragments']):
+    for fragment in corrected['fragments']:
         fid, bid = fragment['id'], fragment['block_id']
         block = blocks.get(bid, {})
+        if fragment['kind'] == 'image' or block.get('kind') == 'image':
+            continue
         tid = fragment.get('table_id')
         reference = {'fragment_id': fid, 'block_id': bid, 'docling_ref': block.get('ref'),
                      'structure': fragment.get('structure') or block.get('structure', []),
@@ -111,7 +113,8 @@ def read_document(path: Path, reader: str = 'reading') -> Document:
             original = data.get('source_tables', {}).get(tid)
             derived = data.get('tables', {}).get(tid, {})
             rows = table_rows(original) if original else []
-            metadata.update(source_table=original, table_rows=rows, derived_table=derived, text_origin='reader_table_derived')
+            origin = 'source_cells_markdown' if derived.get('output_format') == 'markdown' else 'reader_table_derived'
+            metadata.update(source_table=original, table_rows=rows, derived_table=derived, text_origin=origin)
             text = derived.get('text') or '\n'.join(r['text'] for r in rows)
             if not derived.get('text'):
                 metadata['text_origin'] = 'source_cells_rendered'
@@ -123,16 +126,12 @@ def read_document(path: Path, reader: str = 'reading') -> Document:
             start = end = None
             precision = 'table'
             cells = [c['id'] for c in original.get('cells', [])] if original else []
-        elif fragment.get('kind') == 'image':
-            diagnostics.append({'kind': 'image_not_read', 'fragment_id': fid})
-            precision = 'block'
-            start = end = None
         elif start is not None and (start < 0 or end < start or end > len(block.get('text', '')) or block.get('text', '')[start:end] != text):
             diagnostics.append({'kind': 'fragment_text_alignment_unverified', 'fragment_id': fid, 'block_id': bid})
             reference['reported_range'] = {'start': start, 'end': end}
             start = end = None
             precision = 'block'
-        elements.append(DocumentElement(element_id=fid, kind=fragment['kind'], order=order, text=text,
+        elements.append(DocumentElement(element_id=fid, kind=fragment['kind'], order=len(elements), text=text,
             section_path=section_path(fragment.get('section_id') or fragment.get('chapter_id')),
             source_ref=SourceRef(document_id=docid, element_ids=[fid], table_id=tid, cell_ids=cells,
                                  start=start, end=end, precision=precision, reader_ref=reference), metadata=metadata))
@@ -141,9 +140,11 @@ def read_document(path: Path, reader: str = 'reading') -> Document:
     for f in corrected['fragments']:
         block_ranges.setdefault(f['block_id'], []).append((f.get('start_offset', 0), f.get('end_offset', 0)))
     for bid, block in blocks.items():
+        if block.get('kind') == 'image':
+            continue
         if bid not in represented:
             diagnostics.append({'kind': 'unrepresented_reader_block', 'block_id': bid, 'has_text': bool(block.get('text'))})
-        elif block.get('text') and block.get('kind', 'paragraph') not in ('table', 'image'):
+        elif block.get('text') and block.get('kind', 'paragraph') != 'table':
             ranges = sorted(block_ranges[bid])
             cursor = 0
             for start, end in ranges:

@@ -213,8 +213,44 @@ def secondary_form(text):
     return None
 
 
+def body_secondary_prefix(text):
+    # A short numbered label can introduce substantive text on the same line.
+    # Keep that text in the section body rather than promoting the whole line.
+    match = re.match(
+        r"^\s*[1-9]\d{0,2}[、.．]\s*[\u3400-\u9fff][\u3400-\u9fffA-Za-z/（）() ]{1,23}[：:](?=\s*\S)",
+        text,
+    )
+    return match.end() if match else None
+
+
+def _repeated_chapter_title(parent, block):
+    if block.kind != "paragraph":
+        return False
+    repeated = re.fullmatch(r"[1-9]\d*\s+(.+)", block.text.strip())
+    chapter_title = CHAPTER.sub("", parent.text.strip(), count=1).strip()
+    return bool(repeated and chapter_title and title_key(repeated[1]) == title_key(chapter_title))
+
+
+def _numbered_body_sections(batch, blocks, positions, end):
+    if len(batch) < 3:
+        return []
+    found = [re.match(r"^([1-9]\d?)、", candidate.text) for candidate in batch]
+    if any(not number or int(number[1]) != n for n, number in enumerate(found, start=1)):
+        return []
+    starts = [positions[candidate.block_id] for candidate in batch]
+    for candidate, start, stop in zip(batch, starts, starts[1:] + [end]):
+        has_body = candidate.end_offset is not None or any(
+            block.kind == "table" or (block.kind == "paragraph" and block.text.strip())
+            for block in blocks[start + 1 : stop]
+        )
+        if not has_body:
+            return []
+    return batch
+
+
 def secondary_candidates(
-    blocks, start, end, primary, directory, word_map, config, counter
+    blocks, start, end, primary, directory, word_map, config, counter,
+    *, recover_inline=False,
 ):
     expected = {title_key(title) for title in directory}
     result = []
@@ -245,11 +281,14 @@ def secondary_candidates(
     ):
         native_forms.add("section")
     for block in blocks[start + 1 : end]:
-        if block.kind != "paragraph" or not short_title(block.text):
+        if block.kind != "paragraph":
             continue
-        text = block.text.strip()
+        heading_end = body_secondary_prefix(block.text) if recover_inline else None
+        text = block.text[:heading_end].strip()
+        if not short_title(text):
+            continue
         exact = title_key(text) in expected
-        field = re.sub(r"^\s*[（(]?\s*(?:\d+[、.．]\s*)?", "", text)
+        field = re.sub(r"^\s*[（(]?\s*(?:\d+[、.．]\s*)?", "", block.text.strip())
         if not exact and re.match(
             r"^(?:备案编号|项目编号|项目名称|采购人|代理机构|投标人|联系人|联系电话|编制时间|所投采购包)[：:]\s*\S",
             field,
@@ -296,6 +335,7 @@ def secondary_candidates(
                     text,
                     list(dict.fromkeys(evidence)),
                     2 if exact else None,
+                    end_offset=heading_end,
                 )
             )
     return result, counter
@@ -475,20 +515,39 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
             )
             continue
         directory = toc_children(toc, group.toc_index)
-        chapter_candidates, counter = secondary_candidates(
-            blocks, start, end, candidate, directory, word_map, config, counter
+        body_keys = {
+            title_key(b.text) for b in blocks[start + 1 : end]
+            if b.kind == "paragraph" and short_title(b.text)
+        } if directory else set()
+        stale_directory = bool(directory) and not any(
+            title_key(title) in body_keys for title in directory
         )
+        chapter_candidates, counter = secondary_candidates(
+            blocks, start, end, candidate, [] if stale_directory else directory,
+            word_map, config, counter, recover_inline=stale_directory,
+        )
+        repeated = (
+            stale_directory and start + 1 < end
+            and _repeated_chapter_title(candidate, blocks[start + 1])
+        )
+        body_sections = []
+        if repeated:
+            chapter_candidates = [
+                c for c in chapter_candidates if c.block_id != blocks[start + 1].id
+            ]
+            if chapter_candidates and positions[chapter_candidates[0].block_id] == start + 2:
+                body_sections = _numbered_body_sections(chapter_candidates, blocks, positions, end)
         candidates.extend(chapter_candidates)
-        tasks.append((group, candidate, start, end, directory, chapter_candidates))
+        tasks.append((group, candidate, start, end, directory, chapter_candidates, stale_directory, body_sections))
 
     def secondary(task):
-        group, parent, start, end, directory, batch = task
+        group, parent, start, end, directory, batch, stale_directory, body_sections = task
         records, problems, decisions = [], [], []
 
         # Only a unique full match to an explicit directory entry bypasses
         # inference. A sole keyword/style candidate is not a confirmed heading.
-        direct = []
-        for title in directory:
+        direct = list(body_sections)
+        for title in ([] if body_sections else directory):
             matched = [c for c in batch if title_key(c.text) == title_key(title)]
             if len(matched) == 1:
                 direct.append(matched[0])
@@ -502,7 +561,7 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
         if direct:
             records.append(
                 {
-                    "action": "direct_unique_toc_match",
+                    "action": "direct_body_numbering" if body_sections else "direct_unique_toc_match",
                     "selected": [c.id for c in direct],
                 }
             )
@@ -512,7 +571,7 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
                 return
             prompt = secondary_input(
                 group.title,
-                directory,
+                [] if stale_directory else directory,
                 items,
                 blocks,
                 positions,
@@ -557,7 +616,13 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
         selected_keys = {
             title_key(c.text) for c in batch if c.id in {d["id"] for d in decisions}
         }
-        for title in directory:
+        if stale_directory:
+            problems.append({
+                "code": "secondary_toc_body_mismatch",
+                "chapter": group.title,
+                "directory_titles": directory,
+            })
+        for title in ([] if stale_directory else directory):
             if title_key(title) not in selected_keys:
                 problems.append(
                     {
@@ -595,6 +660,7 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
                     blocks[task[3]].id if task[3] < len(blocks) else None
                 ),
                 "directory_titles": task[4],
+                "body_fallback": task[6],
                 "candidate_ids": [c.id for c in task[5]],
                 "calls": records,
             }

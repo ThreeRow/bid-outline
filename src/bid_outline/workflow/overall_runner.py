@@ -638,7 +638,7 @@ class OverallRunner(CollaborativeRunner):
                     self.issues.append({'kind': 'reader_diagnostic', 'detail': diagnostic})
                     if isinstance(diagnostic, dict) and diagnostic.get('kind', diagnostic.get('code')) in {
                             'unrepresented_reader_block', 'reader_fragment_coverage_gap_or_overlap',
-                            'missing_table_content', 'image_not_read'}:
+                            'missing_table_content'}:
                         self.unprocessed.append({'scope': 'upstream_reader', 'diagnostic': diagnostic})
                 ranges, selection = await self.extraction.locate()
             async def organized_stage():

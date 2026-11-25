@@ -4,14 +4,34 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from collections import Counter
 import re
-from .table_render import chunks, render_cells, render_table
+from .table_render import chunks, markdown_table, render_cells, render_table
 from outline_gen.io.fs import write_json, write_text
 
 
+_LIST_ITEM = re.compile(r"^[ \t]*([1-9][0-9]{0,5})[.．](?!\d)\s*\S")
+_JOINED_LIST_ITEM = re.compile(r"^[ \t]*([1-9][0-9]{0,5})[.．](?=[0-9])")
+
+
 def numbers(text):
+    lines = text.splitlines()
+    # Use adjacent list items to distinguish a run-in ordinal from a decimal.
+    for i in range(1, len(lines) - 1):
+        joined = _JOINED_LIST_ITEM.match(lines[i])
+        if joined:
+            previous = _LIST_ITEM.match(lines[i - 1])
+            following = _LIST_ITEM.match(lines[i + 1])
+            if (
+                previous and following
+                and int(previous[1]) + 1 == int(joined[1]) == int(following[1]) - 1
+            ):
+                end = joined.end()
+                lines[i] = lines[i][:end] + " " + lines[i][end:]
     # Keep decimal/thousands grouping and suffixes as one quantity.
     return Counter(
-        re.findall(r"(?<![A-Za-z])\d+(?:,\d{3})*(?:[.．]\d+)*(?:%|％|‰)?", text)
+        re.findall(
+            r"(?<![A-Za-z])\d+(?:,\d{3})*(?:[.．]\d+)*(?:%|％|‰)?",
+            "\n".join(lines),
+        )
     )
 
 
@@ -19,7 +39,8 @@ def validate_table(raw, source, background=""):
     text = raw.strip()
     if not text or text == "无" or text.startswith(("{", "```")):
         raise ValueError("直接输出完整展开文字，不要JSON或代码围栏")
-    if re.search(r"(?m)^\s*\|.+\||^\s*[^\n|]+\|[^\n|]+\|", text):
+    body = re.sub(r"(?m)^[^\S\n]*表头[：:][^\n]*$", "", text)
+    if re.search(r"(?m)^\s*\|.+\||^\s*[^\n|]+\|[^\n|]+\|", body):
         raise ValueError("请将每行对应关系展开成文字，不要继续输出表格")
     if re.search(
         r"(?m)^\s*(?:所属章节|表前文字|表后文字|表后说明|阅读背景)[：:]", text
@@ -48,6 +69,29 @@ def extract_one(table, context, calls):
         write_text(directory / "native.md", table.markdown)
     if table.html:
         write_text(directory / "native.html", table.html)
+    if calls.config.table_output_format == "markdown":
+        text = markdown_table(table)
+        write_text(directory / "input.md", text)
+        write_text(directory / "output.md", text)
+        result = {
+            "table_id": table.id,
+            "format": "md",
+            "output_format": "markdown",
+            "method": "source_cells",
+            "status": "completed",
+            "text": text,
+            "chunks": [{
+                "index": 0,
+                "cell_ids": [cell.id for cell in table.cells],
+                "context_cell_ids": [],
+                "input_chars": 0,
+                "status": "completed",
+                "method": "source_cells",
+            }],
+            "issues": [],
+        }
+        write_json(directory / "result.json", result)
+        return result
     results, errors, audit = [], [], []
     limit = min(
         calls.config.table_chunk_tokens,
@@ -58,7 +102,10 @@ def extract_one(table, context, calls):
         view = replace(table, cells=scope)
         if len(fragments) > 1:
             view = replace(view, markdown="", html="", modified=True)
-        body = render_table(view, calls.config.table_format, native=len(fragments) == 1)
+        whole_table = len(scope) == len(table.cells) and all(
+            part is original for part, original in zip(scope, table.cells)
+        )
+        body = render_table(view, calls.config.table_format, native=whole_table)
         prompt = "阅读背景（不输出）：\n" + context
         if repeated:
             prompt += "\n共同表头及父项（仅用于解释下方条目的归属）：\n" + render_cells(
@@ -82,6 +129,7 @@ def extract_one(table, context, calls):
                 "document_table_sys.md",
                 prompt,
                 lambda raw: validate_table(raw, source, context),
+                compact_retry=True,
             )
             chunk["status"] = "completed"
             results.append(text)

@@ -72,6 +72,15 @@ class Numbering:
                 if restart != "0" and (restart is None or level <= int(restart) - 1):
                     counts.pop(deeper)
         result = val(rule, "w:lvlText", "")
+        fonts = rule.find("w:rPr/w:rFonts", NS)
+        if (
+            val(rule, "w:numFmt") == "bullet"
+            and result == "\uf0d8"
+            and fonts is not None
+            and fonts.get(f"{{{W}}}ascii", fonts.get(f"{{{W}}}hAnsi", "")).casefold()
+            == "wingdings"
+        ):
+            return "➢"
         import re
 
         def replace(match):

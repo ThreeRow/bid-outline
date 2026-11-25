@@ -100,7 +100,7 @@ class ModelCalls:
         with tokenizer_scope(self.config.tokenizer):
             return self._ask(*args, **kwargs)
 
-    def _ask(self, key, prompt_name, user, validate, *, max_tokens=None, stage=None, on_boundary_exhausted=None, on_output_exhausted=None, issue_context=None):
+    def _ask(self, key, prompt_name, user, validate, *, max_tokens=None, stage=None, on_boundary_exhausted=None, on_output_exhausted=None, issue_context=None, compact_retry=False):
         system = read_prompt(PROMPTS / prompt_name)
         settings = asdict(self.config)
         for operational in ("resume", "workers", "heading_workers", "attempts", "model_call_cache"):
@@ -123,6 +123,8 @@ class ModelCalls:
         }
         if stage is not None:
             identity["stage"] = stage
+        if compact_retry:
+            identity["compact_retry"] = True
         fingerprint = sha256(
             json.dumps(
                 identity,
@@ -190,6 +192,16 @@ class ModelCalls:
                 if error and not correction
                 else ""
             )
+            if compact_retry and request != user and self._count_request_tokens(
+                system=system, user=request, runtime_kind=kind
+            ) > request_budget:
+                # Keep the complete table. The previous answer may be as large
+                # as the input, so retry with validation feedback alone.
+                request = user + f"\n\n上次回答未通过校验：{error}\n请重新完整展开表格。"
+                if self._count_request_tokens(
+                    system=system, user=request, runtime_kind=kind
+                ) > request_budget:
+                    request = user
             stem = directory / f"attempt_{attempt:02d}"
             # Avoid overwriting prior evidence if a previous attempt failed.
             suffix = 1

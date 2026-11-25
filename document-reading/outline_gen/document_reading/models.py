@@ -78,6 +78,7 @@ class Candidate:
     signals: list[str] = field(default_factory=list)
     suggested_level: int | None = None
     target_title: str | None = None
+    end_offset: int | None = None
 
 
 @dataclass
@@ -98,6 +99,7 @@ class Section:
     end_before_block_id: str | None
     start_offset: int = 0
     end_before_offset: int = 0
+    heading_end_offset: int | None = None
 
 
 @dataclass

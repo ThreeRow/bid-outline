@@ -285,7 +285,7 @@ class WorkflowRunner:
             for diagnostic in document.diagnostics:
                 if isinstance(diagnostic, dict) and diagnostic.get("code", diagnostic.get("kind")) in {
                     "unrepresented_reader_block", "reader_fragment_coverage_gap_or_overlap",
-                    "missing_table_content", "image_not_read",
+                    "missing_table_content",
                 }:
                     self.unprocessed.append({"scope": "upstream_reader", "diagnostic": diagnostic})
         try:

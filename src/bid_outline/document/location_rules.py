@@ -1,7 +1,8 @@
 """Position rules and local signals; marker meaning is deliberately undecided."""
 import re
+from unicodedata import normalize
 
-VERSION = 'complete-section-rules-2'
+VERSION = 'complete-section-rules-5'
 POSITIONS = {
     'A': re.compile(r'(?:投标|响应)文件(?:的)?(?:内容及)?(?:格式|编制|组成|构成)|须知|前附表|模板|附件|技术标部分|商务技术文件'),
     'B': re.compile(r'评标|评审|评分|评定标|定标办法'),
@@ -13,6 +14,131 @@ LOCAL = {
     'C': re.compile(r'[★☆▲△■]|负偏离|实质性|必须|至少包括|包括但不限于|应包括|需涵盖|投标人承诺|书面明确|(?:提交|提供).{0,18}(?:方案|计划|预案|说明|清单|证明|证书|报告|截图|承诺)|(?:投标文件|响应文件).{0,50}(?:提供|提交|列出|说明|承诺)'),
 }
 WEAK = re.compile(r'[★☆▲△■]|至少包括|包括但不限于|应包括|需涵盖')
+
+GENERIC_C_SIGNAL = re.compile(r'必须|书面明确|(?:提交|提供).{0,18}(?:证明|证书|报告|截图)')
+
+BID_SUBMISSION = r'投标文件|响应文件|投标时|响应时|随投标|随响应'
+TECHNICAL_SUBMISSION = (
+    r'(?:技术|施工组织|施工|培训|系统集成|实施|部署|交付|服务|售后|运维|应急|维护|测试|验收|迁移|安装)'
+    r'(?:及实施)?(?:方案|计划|预案|组织设计)|(?:部署|拓扑|交付)图(?:纸)?|(?:技术|交付|实施)?文档清单')
+MANDATORY = r'应当?|须|必须|需|要求|规定'
+COMPILATION = re.compile(
+    rf'(?:(?:{MANDATORY}).{{0,12}}(?:{BID_SUBMISSION}).{{0,10}}|'
+    rf'(?:{BID_SUBMISSION}).{{0,16}}(?:{MANDATORY}).{{0,8}})'
+    r'(?:编制|提供|提交|列出|附上|包括|包含|制定|编写)'
+    rf'.{{0,18}}(?:{TECHNICAL_SUBMISSION})'
+    rf'|(?:投标|响应)文件(?:的技术部分)?(?:至少)?(?:包括|包含).{{0,18}}(?:{TECHNICAL_SUBMISSION})'
+    rf'|(?:投标人|供应商|响应人)(?:须|应当?|必须)?编制(?:的)?[^，,|<>]{{0,12}}'
+    rf'(?:{TECHNICAL_SUBMISSION}).{{0,16}}(?:须包括|应包括|至少包括|包括但不限于|需涵盖)')
+
+PERFORMANCE_POSITION = re.compile(
+    r'合同|采购公告|招标公告|磋商公告|谈判公告|询价公告|采购邀请|投标邀请|'
+    r'须知前附表|履约时间|合同履行期限|工期要求|交[货付]期限|交[货付]时间')
+ADMINISTRATIVE_SECTION = re.compile(
+    r'(?:^|[、.．条])(?:询问|质疑|投诉|(?:合同)?款项支付|付款(?:方式|条件|条款)?|(?:竣工|最终)结算|'
+    r'(?:履约|投标)保证金|(?:违约|误期)赔偿|违约责任|争议解决)')
+SECTION_NUMBER = re.compile(
+    r'^(?:第[\d一二三四五六七八九十百]+[条章节款]\s*|'
+    r'\([\d一二三四五六七八九十百]+\)\s*|[一二三四五六七八九十百]+[、.]\s*|'
+    r'\d+(?:\.\d+)+(?:\s+|[、.](?!\d)\s*|(?=[\u4e00-\u9fff]))|\d+[、.](?!\d)\s*)')
+PERFORMANCE_SECTION = re.compile(
+    r'(?:交[货付](?:时间|期限|方式|要求)?|合同履行期限|施工工期|工期要求|'
+    r'(?:工程|项目|货物|合同|竣工|履约)?验收(?:[与及和、](?:交付|工程接收))?(?:要求|标准|程序|条件)?|'
+    r'质量标准和检验方式|工程质量|质量保证(?:期|与售后服务)?|缺陷责任期(?:与保修)?|'
+    r'(?:售后|技术)服务(?:(?:及|和|与)(?:质量责任|保修责任|质保))?|质保(?:期|要求)?|保修(?:期|责任|要求)?)'
+    r'(?::.*|\([^)]*\))?')
+PERFORMANCE_TIME = (
+    r'(?:\d+(?:\.\d+)?|[一二三四五六七八九十两]+)(?:个)?(?:工作日|日历天|自然日|小时|分钟|天|日|月|年)'
+    r'|(?:约定|规定)(?:的)?(?:时间|期限)|立即|第一时间')
+TIMED_PERFORMANCE = re.compile(
+    rf'(?:{PERFORMANCE_TIME}).{{0,22}}(?:交货(?!不合格)|到货|竣工(?!付款|结算)|完工|完成(?:交付|安装|调试|维修|更换|验收)|'
+    r'安装调试|试运行|响应|抵达现场|到达(?:工程)?现场|现场维修|书面通知(?:监理|发包人)|应急抢修)'
+    rf'|(?:交货|交付|安装调试|试运行|应急抢修|缺陷责任期|质保期|保修期|现场服务|维修响应)'
+    rf'[^，,：:]{{0,8}}[:：]?.{{0,10}}(?:{PERFORMANCE_TIME})')
+TECHNICAL_PERFORMANCE = re.compile(
+    r'(?:按|依据|根据).{0,22}(?:标准|技术指标|招标文件).{0,15}(?:进行)?(?:检验|验收)|'
+    r'(?:对|检查|检验).{0,28}(?:品种|规格|性能|外观|数量|配置|功能).{0,24}(?:检验|验收)|'
+    r'(?:隐蔽工程|中间验收).{0,35}(?:验收书面确认|验收合格后|方可继续施工)|'
+    r'(?:免费|同一型号).{0,15}(?:维修|更换|更新|备用设备|备用货物)|'
+    r'(?:质保期|保修期|缺陷责任期).{0,35}(?:延长|之日起(?:算|计算)|起算)|'
+    r'(?:编制|提交|出具).{0,10}(?:验收报告|验收测试数据|验收测试报告)')
+TECHNICAL_CONTEXT = re.compile(
+    r'履约时间|合同履行期限|工期|交货|交付|到货|竣工|完工|安装|调试|试运行|验收|检验|检测|'
+    r'售后|保修|质保|故障|报修|应急抢修|维修|工程现场|缺陷责任期|监理|技术服务')
+WARRANTY_START = re.compile(
+    rf'验收(?:合格|通过)(?:之日起|后|起).{{0,30}}(?:{PERFORMANCE_TIME}).{{0,6}}(?:质量保证期|质保期|保修期)')
+MIXED_DELIVERY = re.compile(
+    r'(?:提交|交付).{0,55}(?:月报|监测报告|研究报告|技术成果)|'
+    r'(?:报告|成果).{0,30}(?:通过专家评审|经(?:考核)?验收)')
+
+
+def section_title(title):
+    return compact(SECTION_NUMBER.sub('', normalize('NFKC', title).strip(), count=1))
+
+
+def performance_section(title):
+    return bool(PERFORMANCE_SECTION.fullmatch(section_title(title)))
+
+
+def compilation_evidence(text):
+    return next((match[0] for clause in re.split(r'[。；;|]', text)
+                 if (match := COMPILATION.search(clause))), None)
+
+
+def performance_evidence(text, path):
+    location = compact(' / '.join(path))
+    if not PERFORMANCE_POSITION.search(location):
+        return None
+    mixed = ADMINISTRATIVE_SECTION.search(section_title(path[-1]))
+    for clause in re.split(r'[。；;]', text):
+        match = (MIXED_DELIVERY if mixed else TECHNICAL_PERFORMANCE).search(clause)
+        if not mixed and not match:
+            match = WARRANTY_START.search(clause)
+        if not mixed and not match and TECHNICAL_CONTEXT.search(clause + location):
+            match = TIMED_PERFORMANCE.search(clause)
+        if match:
+            return match[0]
+    return None
+
+TECHNICAL_SCORE_TITLE = re.compile(
+    r'(?:附表[\d一二三四五六七八九十]+[、.：:]?)?技术(?:标|部分)?(?:评审|评标|评分)'
+    r'(?:标准|办法|细则|项目)?表(?:[（(][^（）()]{1,25}[）)])?[：:]?')
+GENERAL_SCORE_TITLE = re.compile(r'评分细则|评分标准|(?:综合|技术及商务|商务和技术)评分(?:标准)?表')
+SCORE_GUIDE_TITLE = re.compile(r'评分导读表|评分索引表|自评分表')
+SCORE_RULE = re.compile(r'(?:得|扣|最高|满分|计)\s*\d+(?:\.\d+)?\s*分|'
+                        r'得标准分值|得满分|不得分|进行评审|分值|评分指标')
+TECHNICAL_SCORE_OBJECT = re.compile(
+    r'技术(?:方案|指标|参数|响应|力量|能力|性能|要求|评分)|项目(?:实施|服务|团队|人员)|'
+    r'(?:服务|实施|运维|售后|施工|培训|应急|设计|测试)(?:方案|计划|能力|措施)|'
+    r'项目经理|研发工程师|交付方案|施工组织设计|施工进度计划|质量保证措施')
+
+SCORE_POINTS = re.compile(r'(?:得|扣|最高|计)\s*[1-9]\d*(?:\.\d+)?\s*分|'
+                          r'得标准分值|[（(]\s*[1-9]\d*(?:\.\d+)?\s*分\s*[）)]|'
+                          r'分值\s*[:：]\s*[1-9]\d*(?:\.\d+)?')
+
+
+def technical_score_evidence(text):
+    """Identify concrete technical scoring rows, including mixed scoring tables."""
+    lines = text.splitlines()
+    score_table = any('|' in line and re.search(r'分值|评分内容|评分指标|评标因素', line) for line in lines)
+    for line in lines:
+        if not TECHNICAL_SCORE_OBJECT.search(line) or not SCORE_RULE.search(line):
+            continue
+        positive_cell = score_table and re.search(r'\|\s*[1-9]\d*(?:\.\d+)?\s*\|', line)
+        explicit_score = re.search(r'(?:得|扣|最高|计)\s*[1-9]\d*(?:\.\d+)?\s*分|得标准分值', line)
+        if positive_cell or explicit_score:
+            return True
+    return False
+
+
+def scoring_table_evidence(table):
+    if technical_score_evidence(table.text):
+        return True
+    rows = table.metadata.get('table_rows', [])
+    groups = [row.get('inherited_text', '') + '\n' + row['text'] for row in rows if not row.get('header')]
+    # Reader-expanded tables label item starts separately from criteria and scores.
+    groups.extend(re.split(r'(?m)(?=^\s*(?:序号|项目|评审项目|评分项目)\s*[:：])', table.text)[1:])
+    return any(TECHNICAL_SCORE_OBJECT.search(group) and SCORE_POINTS.search(group) for group in groups)
 
 
 def compact(text):

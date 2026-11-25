@@ -100,17 +100,36 @@ def locate(document):
 
 
 def position_hits(index, positions):
-    """Find local signals ONLY in rule/model-selected section paths."""
-    from .location_rules import LOCAL, WEAK, compact
+    """Find positional signals and combinations that establish a narrower source block."""
+    from .location_rules import (ADMINISTRATIVE_SECTION, GENERIC_C_SIGNAL, LOCAL, WEAK,
+                                 compact, compilation_evidence, performance_evidence, performance_section, section_title)
     output = []
     for n, unit in enumerate(index.units):
-        for category in sorted(positions.get(tuple(unit.element.section_path), set())):
-            hits = [m[0] for m in LOCAL[category].finditer(compact(unit.text))]
-            if (category == 'A' and unit.element.section_path and re.search(
-                    r'方案|施工组织设计|技术标部分|技术文件', unit.element.section_path[-1])):
+        path = unit.element.section_path
+        text = compact(unit.text)
+        admitted = positions.get(tuple(path), set())
+        compilation = compilation_evidence(text)
+        performance = performance_evidence(text, path)
+        administrative = bool(path and ADMINISTRATIVE_SECTION.search(section_title(path[-1])))
+        strong = {}
+        if compilation:
+            strong['A'] = ('technical_compilation', compilation)
+        if performance:
+            scope = 'complete_section' if performance_section(path[-1]) else 'technical_performance'
+            strong['C'] = (scope, performance)
+        for category in sorted(admitted | strong.keys()):
+            scope, evidence = strong.get(category, ('complete_section', None))
+            hits = [evidence] if evidence else [m[0] for m in LOCAL[category].finditer(text)]
+            if (category == 'A' and path and re.search(r'方案|施工组织设计|技术标部分|技术文件', path[-1])):
                 hits = hits or ['技术编制栏目内完整内容']
             if hits:
+                generic_c = category == 'C' and not evidence and all(
+                    GENERIC_C_SIGNAL.fullmatch(hit) or WEAK.fullmatch(hit) for hit in hits)
+                local_c = category == 'C' and not evidence and administrative
+                if local_c:
+                    scope = 'local_screened_source'
+                weak = not evidence and (generic_c or local_c or bool(WEAK.search(text)))
                 output.append({'category': category, 'index': n,
-                    'weak': bool(WEAK.search(unit.text)),
+                    'weak': weak, 'scope': scope, 'combined_evidence': evidence is not None,
                     'hits': hits, 'unit': unit.record()})
     return output

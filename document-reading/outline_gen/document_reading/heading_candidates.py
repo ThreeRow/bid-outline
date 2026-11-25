@@ -57,8 +57,10 @@ def find_toc(blocks, word_map, config, tables):
         (
             i
             for i, b in enumerate(blocks[: config.toc_scan_blocks])
-            if normalized(b.text) in {"目录", "目次"}
-            or any(w.is_toc for w in word_map.get(b.id, []))
+            if b.kind == "paragraph" and (
+                normalized(b.text) in {"目录", "目次"}
+                or any(w.is_toc for w in word_map.get(b.id, []))
+            )
         ),
         None,
     )

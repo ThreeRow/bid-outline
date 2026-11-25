@@ -70,10 +70,10 @@ class SectionBlocks:
         return [node for node in self.nodes.values() if compact(title) in
                 (compact(' / '.join(node.path)), compact(node.path[-1]))]
 
-    def document_for(self, key):
-        node = self.nodes[key]
+    def document_for(self, key, *, positions=None, source_scope='complete_section'):
+        node = self.nodes.get(key)
         elements = []
-        for position in node.positions:
+        for position in node.positions if positions is None else positions:
             element = self.index.ordered_elements[position]
             ref = element.source_ref.model_copy(deep=True)
             # Keep reader-expanded text as the one canonical body during all
@@ -92,7 +92,18 @@ class SectionBlocks:
             elements.append(element.model_copy(update={'kind':kind, 'source_ref':ref, 'metadata':metadata}))
         return self.index.document.model_copy(update={'elements':elements,
             'metadata':{**self.index.document.metadata, 'candidate_section_key':key,
-                        'candidate_section_path':node.path, 'source_scope':'complete_section'}})
+                        'candidate_section_path':node.path if node else [],
+                        'source_scope': source_scope}})
 
     def located(self, key, category, reasons):
         return LocatedRange(key + ':' + category, category, self.document_for(key), reasons)
+
+    def located_scoring_table(self, key, positions, table):
+        return LocatedRange(key + ':B:' + table.element_id, 'B',
+                            self.document_for(key, positions=positions, source_scope='titled_scoring_table'),
+                            ['同节相邻评分表题与表内实际技术评分规则'])
+
+    def located_positions(self, key, category, positions, reasons, source_scope):
+        first = self.index.ordered_elements[positions[0]].element_id
+        return LocatedRange((key or 'source') + ':' + category + ':' + first, category,
+                            self.document_for(key, positions=positions, source_scope=source_scope), reasons)

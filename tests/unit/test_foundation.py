@@ -107,18 +107,21 @@ def test_historical_reading_and_sample():
     assert any(e.kind == 'table' and e.metadata['table_rows'] for e in sample.elements)
 
 
-def test_unavailable_image_and_unverified_alignment():
+def test_reading_excludes_images_and_reports_unverified_text_alignment():
     path = directory()
     data = {'version': 2, 'corrected': {'sections': [], 'fragments': [
         {'id': 'f1', 'block_id': 'b1', 'kind': 'image', 'text': ''},
-        {'id': 'f2', 'block_id': 'b2', 'kind': 'paragraph', 'text': '派生文字', 'start_offset': 0, 'end_offset': 4}]},
-        'blocks': [{'id': 'b1', 'kind': 'image', 'text': ''}, {'id': 'b2', 'kind': 'paragraph', 'text': '原始文字'}]}
+        {'id': 'f2', 'block_id': 'b2', 'kind': 'paragraph', 'text': '派生文字', 'start_offset': 0, 'end_offset': 4},
+        {'id': 'f3', 'block_id': 'b3', 'kind': 'image', 'text': '图片识别文字', 'structure': [{'source': 'image_ocr'}]}]},
+        'blocks': [{'id': 'b1', 'kind': 'image', 'text': ''}, {'id': 'b2', 'kind': 'paragraph', 'text': '原始文字'},
+                   {'id': 'b3', 'kind': 'image', 'text': '图片识别文字'}, {'id': 'b4', 'kind': 'image', 'text': ''}]}
     (path/'document.json').write_text(json.dumps(data), encoding='utf-8')
     doc = read_document(path)
-    assert {d['kind'] for d in doc.diagnostics} >= {'image_not_read', 'fragment_text_alignment_unverified'}
-    assert doc.elements[1].source_ref.precision == 'block'
-    assert doc.elements[1].source_ref.start is None
-    assert {r.element_ids[0] for c in chunk_document(doc) for r in c.owned_refs} == {'f1', 'f2'}
+    assert {d['kind'] for d in doc.diagnostics} == {'missing_reader_validation', 'fragment_text_alignment_unverified'}
+    assert [e.element_id for e in doc.elements] == ['f2']
+    assert doc.elements[0].source_ref.precision == 'block'
+    assert doc.elements[0].source_ref.start is None
+    assert {r.element_ids[0] for c in chunk_document(doc) for r in c.owned_refs} == {'f2'}
 
 
 def test_adaptive_split_preserves_sliced_paragraph_scope():

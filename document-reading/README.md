@@ -14,6 +14,8 @@
 
 输入一份 DOCX，解析段落和表格，恢复 Word 编号及结构线索，识别招标文件自身的一二级标题，校正内容归属，并导出全文、逐章阅读材料、原始表格及来源索引。标题识别和表格展开需要外部模型服务。
 
+嵌入图片仅保留位置占位符，阅读稿显示 `[图片已跳过]`。图片 OCR 超出文档阅读与 ABC 定位的范围。
+
 本入口不执行 ABC 提取、技术标目录蓝图生成或投标正文生成。标题识别是在整理招标文件自身结构，不是在设计投标目录。
 
 ## 处理流程
@@ -76,6 +78,8 @@ API密钥使用 `OUTLINE_GEN_API_KEY` 环境变量配置。也支持 `--provider
 
 - `--heading-workers` 默认4，控制标题任务并发；`--workers` 默认2，控制表格任务并发，不是全局多文件并发。
 - `--table-format` 可选 md/html/text；`--table-chunk-tokens` 默认6000。
+- `--table-output-format` 默认 `markdown`，从校正后的单元格生成 Markdown 网格，保存到阅读稿、JSON 的表格文本和 `tables/<table_id>/output.md`。标题识别仍调用模型。显式设为 `text` 时，由模型展开表格。
+- Markdown 网格保留原始行列，表头使用通用列名，原表第一行仍作为内容行保存。跨行跨列记录在表后的合并范围中，内嵌表格通过链接连接到对应子表。
 - 标题上下文采用 `--heading-context-tokens`（256）与 `--secondary-context-tokens`（96）；目录预算 `--toc-max-tokens` 默认11000。
 - 请求输入预算默认12000 token，默认输出上限8192 token，默认温度0；完整参数以本副本CLI为准。
 - 默认CPU Fast Tokenizer为 `Qwen/Qwen3.5-27B`，可用 `--tokenizer` 或 `OUTLINE_GEN_TOKENIZER` 指定本地目录／HF仓库；不会因此下载模型权重。
@@ -90,11 +94,14 @@ API密钥使用 `OUTLINE_GEN_API_KEY` 环境变量配置。也支持 `--provider
 | `structure/` | 表格模型调用前的结构、阅读视图及校验 |
 | `reading.md`、`headings.md` | 最终全文与一二级标题导航 |
 | `chapters/` | 首章前内容、各一级章及章节索引 |
-| `source_map.json` | 片段与解析原块的对应 |
+| `tables/<table_id>/preview.html` | 校正后表格的浏览器预览，保留合并单元格、空格位置和长文本换行，可从 `structure/reading.md` 打开 |
+| `source_map.json` | 片段与解析原块的对应，`images_skipped` 记录图片占位块 |
 | `parsing/`、`headings/`、`tables/`、`model_calls/` | 解析证据、识别依据、表格视图与逐次模型请求回复 |
 | `validation.json`、`manifest.json`、`model_call_metrics.json` | 诊断、执行状态、请求指标 |
 
 下游应消费 `document.json.corrected`。表格片段的 `text` 不能代替整表，必须按 `table_id` 回取表格；需要原文单元格时使用 `source_tables`，不能把模型展开文本当作原文。字符范围基于解析／对齐后的文字，不是DOCX字节偏移。表格展开尚无逐字来源映射。
+
+`bid-outline` 导入时跳过 `kind: "image"` 的片段。该规则也适用于旧版本含 OCR 文字的阅读产物。
 
 ## 状态与已知限制
 

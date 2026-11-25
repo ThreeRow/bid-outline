@@ -68,6 +68,9 @@ def excerpt(candidate, blocks, positions, max_tokens, *, start=0, end=None):
         if anchor_text not in before and index - anchor > 1:
             before = anchor_text + "\n…\n" + before
     after = gather(range(index + 1, end))
+    if candidate.end_offset is not None:
+        suffix = blocks[index].text[candidate.end_offset:].strip()
+        after = clip_tokens("\n".join([suffix, after]).strip(), max_tokens, marker="…")
     return (
         f"摘录 {candidate.id}：\n"
         f"{before}\n\n[{candidate.id}] {candidate.text}\n{after}\n"

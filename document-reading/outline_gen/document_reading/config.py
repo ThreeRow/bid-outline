@@ -33,6 +33,7 @@ class ReadingConfig:
     extra_body: dict = field(default_factory=dict)
     request_max_tokens: int = 12000
     retries: RetryPolicy = field(default_factory=RetryPolicy)
+    table_output_format: str = "markdown"
     def __post_init__(self):
         for name, value in self.__dict__.items():
             if name.endswith('_tokens') and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
@@ -51,6 +52,8 @@ class ReadingConfig:
             raise ValueError("unsupported secondary prompt")
         if self.table_format not in {"md", "html", "text"}:
             raise ValueError("table_format must be md, html or text")
+        if self.table_output_format not in {"text", "markdown"}:
+            raise ValueError("table_output_format must be text or markdown")
         import re
         for pattern in self.primary_patterns + self.secondary_patterns:
             re.compile(pattern)

@@ -124,7 +124,10 @@ def read_document(
         write_json(output_dir / "structure/validation.json", structure_validation)
         if structure_validation["issues"]:
             raise ValueError("结构组织未通过原文覆盖检查")
-        export_structure(output_dir, corrected, parsed.tables)
+        export_structure(
+            output_dir, corrected, parsed.tables,
+            table_output_format=config.table_output_format,
+        )
         stage("tables")
         tables = extract_tables(corrected, parsed.tables, calls)
         stage("finalize")

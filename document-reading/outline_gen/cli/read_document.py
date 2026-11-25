@@ -20,6 +20,10 @@ def main(argv=None):
     parser.add_argument("--base-url")
     parser.add_argument("--api-key")
     parser.add_argument("--table-format", choices=["md", "html", "text"], default="md")
+    parser.add_argument(
+        "--table-output-format", choices=["text", "markdown"], default=ReadingConfig.table_output_format,
+        help="markdown（默认）从校正后的单元格导出 Markdown 表格；text 用模型展开表格",
+    )
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--max-tokens", type=int, default=8192)
     parser.add_argument("--heading-max-tokens", type=int, default=1800)
@@ -57,6 +61,7 @@ def main(argv=None):
     )
     config = ReadingConfig(
         table_format=args.table_format,
+        table_output_format=args.table_output_format,
         table_chunk_tokens=args.table_chunk_tokens,
         toc_max_tokens=args.toc_max_tokens,
         heading_context_tokens=args.heading_context_tokens,

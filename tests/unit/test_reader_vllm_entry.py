@@ -71,13 +71,17 @@ def read(*args, **kwargs):
     return {'status': 'completed'}
 cli.create_runtime = runtime
 cli.read_document = read
-assert cli.main(['--input','unused.docx','--output-dir','unused-output',
-                 '--provider','vllm','--model','test','--thinking','off',
-                 '--heading-max-tokens','2048','--max-tokens','8192']) == 0
+args = ['--input','unused.docx','--output-dir','unused-output',
+        '--provider','vllm','--model','test','--thinking','off',
+        '--heading-max-tokens','2048','--max-tokens','8192']
+assert cli.main(args) == 0
+assert seen['reading'].table_output_format == 'markdown'
 expected = {'chat_template_kwargs': {'enable_thinking': False}}
 assert seen['runtime'].extra_body == expected
 assert seen['reading'].extra_body == expected
 assert seen['reading'].heading_max_tokens == 2048
+assert cli.main([*args, '--table-output-format', 'text']) == 0
+assert seen['reading'].table_output_format == 'text'
 def handle(request):
     body = json.loads(request.content)
     assert body['chat_template_kwargs'] == expected['chat_template_kwargs']

@@ -3,22 +3,32 @@
 from .models import payload
 from .render import render_corrected, render_fragments
 from .structure import chapter_groups
-from .table_render import render_table
+from .table_render import markdown_table, render_table, table_preview
 from outline_gen.io.fs import write_json, write_text
 
 
-def source_table_views(tables, fmt="md"):
+def source_table_views(tables, fmt="md", *, table_output_format="text"):
     return {
-        tid: {"text": render_table(table, fmt), "status": "source_view", "issues": []}
+        tid: {
+            "text": f"[表格预览 {tid}](../tables/{tid}/preview.html)\n\n"
+            + (markdown_table(table) if table_output_format == "markdown" else render_table(table, fmt)),
+            "status": "source_view",
+            "issues": [],
+        }
         for tid, table in tables.items()
     }
 
 
-def export_structure(output, document, source_tables):
+def export_structure(output, document, source_tables, *, table_output_format="text"):
+    for tid, table in source_tables.items():
+        write_text(output / "tables" / tid / "preview.html", table_preview(table))
     write_json(output / "structure/document.json", payload(document))
     write_text(
         output / "structure/reading.md",
-        render_corrected(document, source_table_views(source_tables)),
+        render_corrected(
+            document,
+            source_table_views(source_tables, table_output_format=table_output_format),
+        ),
     )
     write_text(
         output / "headings.md",

@@ -24,6 +24,10 @@ def organize_document(blocks, sections, *, candidates=(), issues=()):
         offset = section.start_offset
         if block.kind != "paragraph" or not 0 <= offset < len(block.text):
             raise ValueError(f"invalid heading position: {section.id}")
+        if section.heading_end_offset is not None and not (
+            offset < section.heading_end_offset <= len(block.text)
+        ):
+            raise ValueError(f"invalid heading end: {section.id}")
         if offset in starts[block.id]:
             raise ValueError(f"duplicate heading position: {block.id}:{offset}")
         starts[block.id][offset] = section
@@ -73,7 +77,11 @@ def organize_document(blocks, sections, *, candidates=(), issues=()):
         if block.kind != "paragraph":
             spans = [(0, 0)]
         else:
-            boundaries = sorted({0, len(block.text), *events})
+            heading_ends = {
+                s.heading_end_offset for s in events.values()
+                if s.heading_end_offset is not None
+            }
+            boundaries = sorted({0, len(block.text), *events, *heading_ends})
             spans = list(zip(boundaries, boundaries[1:])) or [(0, 0)]
         for left, right in spans:
             heading = events.get(left)

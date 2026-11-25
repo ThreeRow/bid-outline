@@ -1,8 +1,10 @@
 """Native content adapter, preserving nested tables in rich cell order."""
 
 from pathlib import Path
+from itertools import groupby
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,25 +19,61 @@ def from_docling_document(document):
         str(getattr(t, "self_ref", "")): t for t in getattr(document, "tables", [])
     }
     cache = {}
+    cell_refs = set()
 
     def resolve(ref):
         parts = ref.split("/")
         return raw[parts[1]][int(parts[2])]
+
+    def cell_children(node):
+        refs = (child["$ref"] for child in node.get("children", []))
+        for grouped, siblings in groupby(refs, key=lambda ref: resolve(ref)["label"] == "list"):
+            siblings = list(siblings)
+            if grouped and len(siblings) > 1:
+                items = [
+                    child["$ref"]
+                    for ref in siblings
+                    for child in resolve(ref).get("children", [])
+                ]
+                if items and all(
+                    re.fullmatch(r"#/texts/\d+", ref) and resolve(ref)["label"] == "list_item"
+                    for ref in items
+                ):
+                    ordered = sorted(items, key=lambda ref: int(ref.rsplit("/", 1)[1]))
+                    indices = [int(ref.rsplit("/", 1)[1]) for ref in ordered]
+                    # The DOCX backend appends text items in source order but
+                    # can group nonconsecutive siblings by numbering style.
+                    # A continuous run of flat list items can be interleaved
+                    # without moving paragraphs, nested lists, or tables.
+                    if indices == list(range(indices[0], indices[0] + len(indices))):
+                        yield from ordered
+                        continue
+            yield from siblings
 
     def cell_parts(ref, seen=None):
         seen = set() if seen is None else seen
         if ref in seen:
             raise ValueError("Docling rich cell reference cycle")
         node = resolve(ref)
+        cell_refs.add(ref)
         seen = seen | {ref}
         if node.get("label") == "table":
             return [CellPart("table", table=decode_table(ref))]
-        if "text" in node:
-            return [CellPart("text", node["text"])]
-        result = []
-        for child in node.get("children", []):
-            result.extend(cell_parts(child["$ref"], seen))
-        return result
+        text = node.get("text", "")
+        children = []
+        for child in cell_children(node):
+            children.extend(cell_parts(child, seen))
+        if node.get("label") == "inline" and all(p.kind == "text" for p in children):
+            return [CellPart("text", "".join(p.text for p in children))]
+        if node.get("label") == "list_item":
+            if not text and children and children[0].kind == "text":
+                text = children.pop(0).text
+            marker = (node.get("marker") or "").strip()
+            if marker and text and not re.match(re.escape(marker) + r"(?!\d)", text.lstrip()):
+                text = marker + " " + text
+        if text:
+            children.insert(0, CellPart("text", text))
+        return children
 
     def decode_table(ref, item=None):
         if ref in cache:
@@ -88,17 +126,20 @@ def from_docling_document(document):
                             "error": str(exc),
                         }
                     )
+        # Native exports predate the adapter's list and inline reconstruction.
+        table.modified = any(
+            c.parts and c.text != "\n".join(c.paragraphs) for c in table.cells
+        )
         return table
 
-    table_level = None
     for item, level in document.iterate_items():
-        if table_level is not None and level > table_level:
-            continue
-        table_level = None
         label = str(getattr(item, "label", "")).split(".")[-1].lower()
         ref = str(getattr(item, "self_ref", ""))
+        # Nested cell content was already added while decoding its owning table.
+        # A deeper node elsewhere in the body can still follow the table.
+        if ref in cell_refs:
+            continue
         if label == "table":
-            table_level = level
             table = decode_table(ref, item)
             tables[table.id] = table
             blocks.append(
