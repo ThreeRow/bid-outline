@@ -335,3 +335,44 @@ def test_scoped_compilation_keeps_list_items_and_deduplicates_direct_parent(tmp_
         assert any('明确技术编制要求' in reason for reason in a[0]['reasons'])
 
     asyncio.run(run())
+
+
+def test_bid_stage_design_and_disclosure_are_scoped(tmp_path):
+    demand = ['采购需求']
+    doc = document([
+        (demand, '投标人须根据图纸，在不改变主体结构的前提下进行二次设计，投标人在投标文件中提供的方案为招标评审的方案。'),
+        (demand, '投标人应在投标文件中明确密封加盖系统负压的检测方法和数值。'),
+        (demand, '中标人应在验收前明确密封加盖系统负压的检测方法和数值。'),
+        (demand, '投标人应在投标文件中明确报价。'),
+    ])
+    result, _ = asyncio.run(execute(tmp_path, doc, [], directory_assistance=False, stop_after='candidates'))
+    assert [row['element_ids'] for row in result['located_ranges'] if row['category'] == 'A'] == [
+        ['e0'], ['e1'],
+    ]
+
+
+def test_service_plan_reference_recovers_each_lot_without_its_assessment(tmp_path):
+    instructions, demand, scoring = ['投标人须知'], ['采购需求'], ['评标办法']
+    doc = document([
+        (instructions, '15.2.2.3 服务方案及其他要求；（根据各标段采购内容要求提供）'),
+        (demand, '标段一：水质运维'),
+        (demand, '3. 服务方案要求'),
+        (demand, '3.1 运维实施方案：（1）组织方案；（2）备机保供。'),
+        (demand, '4. 工作考核方式'),
+        (demand, '响应不及时每次扣5分。'),
+        (demand, '标段二：视频运维'),
+        (demand, '（三）服务方案要求'),
+        (demand, '1、运维实施方案：'),
+        (demand, '（一）巡检频次'),
+        (demand, '（二）设备异常处理'),
+        (demand, '（四）商务要求'),
+        (demand, '标段三：运行监测'),
+        (demand, '履约时每月提交监测报告。'),
+        (scoring, '标段一'),
+        (scoring, '每个运维实施方案评分项1分。'),
+    ])
+    result, _ = asyncio.run(execute(tmp_path, doc, [], directory_assistance=False, stop_after='candidates'))
+    plans = [row for row in result['located_ranges'] if row['source_scope'] == 'referenced_service_plan']
+    assert [row['element_ids'] for row in plans] == [['e1', 'e2', 'e3'], ['e6', 'e7', 'e8', 'e9', 'e10']]
+    assert all(row['category'] == 'A' for row in plans)
+    assert any('匹配到 0 处' in row['error'] and 'e12' in row['scope'] for row in result['unprocessed_ranges'])

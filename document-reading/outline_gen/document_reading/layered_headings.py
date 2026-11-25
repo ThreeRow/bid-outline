@@ -19,6 +19,16 @@ from .heading_candidates import CHAPTER, TOC_LINE
 from .heading_inputs import excerpt, primary_input, secondary_input
 
 
+PRIMARY_NUMBER = re.compile(r"^第([一二三四五六七八九十两\d]+)(章|部分|篇|卷)")
+SIGNATURE_DATE = re.compile(r"^(?:签订|签署)日期\s*[:：][\d\s_]*年[\d\s_]*月[\d\s_]*日\s*")
+STANDARD_NUMBER = re.compile(
+    r"^(?:(?:GB|HG|JB|JGJ?|CJ|SL|DL|NB|NY|DB\d*)(?:[\s/_-]*[TZ])?|ISO|IEC)[\s/_-]*\d",
+    re.IGNORECASE,
+)
+STANDARD_PART = re.compile(r"^第[一二三四五六七八九十两\d]+部分\s*[：:]")
+PRIMARY_STRUCTURE = {"目录一级标题线索", "原生一级标题线索", "同类连续编号线索"}
+
+
 @dataclass
 class HeadingResult:
     candidates: list[Candidate]
@@ -51,6 +61,72 @@ def primary_key(text, patterns):
             # Numbered chapter identity allows a body title to have extra words.
             return title_key(match.group())
     return title_key(text)
+
+
+def native_primary(block):
+    return any(
+        (h.get("source") == "word" and h.get("outline_level") == 0)
+        or (h.get("source") == "docling" and h.get("label") == "section_header"
+            and h.get("level") == 1)
+        for h in block.structure
+    )
+
+
+def standard_part_lines(blocks):
+    """Recognize a part name inside a list of cited standards."""
+    return {
+        block.id
+        for previous, block, following in zip(blocks, blocks[1:], blocks[2:])
+        if previous.kind == block.kind == following.kind == "paragraph"
+        and STANDARD_PART.match(block.text.strip())
+        and STANDARD_NUMBER.match(previous.text.strip())
+        and STANDARD_NUMBER.match(following.text.strip())
+        and not native_primary(block)
+    }
+
+
+def primary_ordinal(number):
+    if number.isdecimal():
+        return int(number)
+    digits = {digit: value for value, digit in enumerate("零一二三四五六七八九")}
+    digits["两"] = 2
+    if "十" in number:
+        tens, units = number.split("十", 1)
+        if (tens and tens not in digits) or (units and units not in digits):
+            return None
+        return digits.get(tens, 1) * 10 + digits.get(units, 0)
+    return digits.get(number)
+
+
+def primary_heading_text(text):
+    text = text.strip()
+    prefix = SIGNATURE_DATE.match(text)
+    if prefix and PRIMARY_NUMBER.match(text[prefix.end():]):
+        return text[prefix.end():]
+    return text
+
+
+def numbered_primary_sequence(blocks):
+    """Find consecutive occurrences in the same numbering family."""
+    previous = {}
+    supported = set()
+    for block in blocks:
+        match = PRIMARY_NUMBER.match(primary_heading_text(block.text))
+        if not match:
+            continue
+        number, family = match.groups()
+        ordinal = primary_ordinal(number)
+        if ordinal is None:
+            continue
+        last = previous.get(family)
+        if last and ordinal == last[0] + 1:
+            supported.update((last[1], block.id))
+        previous[family] = ordinal, block.id
+    return supported
+
+
+def primary_structure(candidate):
+    return not PRIMARY_STRUCTURE.isdisjoint(candidate.signals)
 
 
 def parse_selection(raw, candidates, single=False):
@@ -90,29 +166,27 @@ def make_primary_groups(blocks, toc, toc_ids, config):
             groups.append(
                 HeadingGroup(f"P{len(groups)+1:04d}", entry["title"], [], index)
             )
+    directory_titles = {title_key(g.title) for g in groups}
+    standard_parts = standard_part_lines(blocks)
+    body = [b for b in blocks if b.kind == "paragraph" and b.id not in toc_ids
+            and (b.id not in standard_parts or title_key(b.text) in directory_titles)]
+    numbered = [b for b in body if short_title(primary_heading_text(b.text))
+                and pattern_match(primary_heading_text(b.text), config.primary_patterns)]
+    consecutive = numbered_primary_sequence(numbered)
     known = {primary_key(g.title, config.primary_patterns) for g in groups}
-    for block in blocks:
-        if block.kind != "paragraph" or block.id in toc_ids:
-            continue
-        if short_title(block.text) and pattern_match(
-            block.text, config.primary_patterns
-        ):
-            key = primary_key(block.text, config.primary_patterns)
-            if key not in known:
-                groups.append(
-                    HeadingGroup(f"P{len(groups)+1:04d}", block.text.strip(), [])
-                )
-                known.add(key)
+    for block in numbered:
+        title = primary_heading_text(block.text)
+        key = primary_key(title, config.primary_patterns)
+        if key not in known:
+            groups.append(HeadingGroup(f"P{len(groups)+1:04d}", title, []))
+            known.add(key)
     # Unnumbered Word/Docling headings at the outermost native level supplement
     # primary discovery; numbered default targets already provide that baseline.
+    native_targets = set()
     if not groups:
         native = []
-        for block in blocks:
-            if (
-                block.kind != "paragraph"
-                or block.id in toc_ids
-                or not short_title(block.text)
-            ):
+        for block in body:
+            if not short_title(block.text):
                 continue
             levels = [
                 h.get("outline_level")
@@ -129,13 +203,16 @@ def make_primary_groups(blocks, toc, toc_ids, config):
                         HeadingGroup(f"P{len(groups)+1:04d}", block.text.strip(), [])
                     )
                     known.add(title_key(block.text))
+                    native_targets.add(block.id)
     for group in groups:
         key = primary_key(group.title, config.primary_patterns)
         for block in blocks:
             if block.kind != "paragraph":
                 continue
-            clean = TOC_LINE.sub("", block.text.strip())
+            clean = TOC_LINE.sub("", primary_heading_text(block.text))
             exact = title_key(clean) == title_key(group.title)
+            if block.id in standard_parts and not (exact and group.toc_index is not None):
+                continue
             numbered = (
                 short_title(clean)
                 and pattern_match(clean, config.primary_patterns)
@@ -143,12 +220,20 @@ def make_primary_groups(blocks, toc, toc_ids, config):
             )
             reference = title_key(group.title) in title_key(clean) and len(clean) < 200
             if exact or numbered or reference:
+                signals = ["目录位置" if block.id in toc_ids else "正文匹配"]
+                if block.id not in toc_ids:
+                    if group.toc_index is not None:
+                        signals.append("目录一级标题线索")
+                    if block.id in native_targets or native_primary(block):
+                        signals.append("原生一级标题线索")
+                    if block.id in consecutive:
+                        signals.append("同类连续编号线索")
                 group.candidates.append(
                     Candidate(
                         "",
                         block.id,
                         block.text,
-                        ["目录位置" if block.id in toc_ids else "正文匹配"],
+                        signals,
                         target_title=TOC_LINE.sub("", group.title).strip(),
                     )
                 )
@@ -382,15 +467,14 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
                 [],
             )
         attempts = []
+        supported = [c for c in group.candidates if primary_structure(c)]
+        if not supported:
+            return group, None, None, [{"action": "no_primary_structure_evidence"}]
 
         def validate(raw):
             result = parse_selection(raw, group.candidates, True)
-            if (
-                result
-                and next(c for c in group.candidates if c.id == result[0]).block_id
-                in toc_ids
-            ):
-                raise ValueError("选中位置属于目录区域，请选择正文起点")
+            if result and all(c.id != result[0] for c in supported):
+                raise ValueError("选中位置缺少一级章节证据，请选择正文起点或返回无")
             return result
 
         if group.id in direct_primary:
@@ -405,6 +489,7 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
                     }
                 ],
             )
+        previous_prompt = None
         for factor in (1, 2):
             prompt = primary_input(
                 group.title,
@@ -413,6 +498,10 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
                 positions,
                 (config.heading_context_tokens) * factor,
             )
+            if prompt == previous_prompt:
+                attempts.append({"action": "skip_identical_primary_context"})
+                break
+            previous_prompt = prompt
             try:
                 result = calls.ask(
                     f"primary_{group.id}_context{factor}",
@@ -425,32 +514,15 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
                 if result:
                     candidate = next(c for c in group.candidates if c.id == result[0])
                     return group, candidate, None, attempts
-                # A none normally ends the task. An exact, standalone body
-                # title is specific contrary evidence, so recheck it once.
-                strong = any(
-                    c.block_id not in toc_ids
-                    and short_title(c.text)
-                    and (
-                        title_key(c.text) == title_key(group.title)
-                        or pattern_match(c.text, config.primary_patterns)
-                    )
-                    for c in group.candidates
-                )
-                if strong and factor == 1:
-                    attempts.append({"action": "recheck_exact_body_match"})
-                    continue
-                return (
-                    group,
-                    None,
-                    {"code": "primary_heading_unconfirmed", "title": group.title},
-                    attempts,
-                )
             except ValueError as exc:
                 attempts.append({"context_factor": factor, "error": str(exc)})
+        failure = ("primary_heading_unconfirmed"
+                   if any("selected" in attempt for attempt in attempts)
+                   else "primary_call_failed")
         return (
             group,
             None,
-            {"code": "primary_call_failed", "title": group.title},
+            {"code": failure, "title": group.title},
             attempts,
         )
 
@@ -487,6 +559,7 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
     if any(a[1] >= b[1] for a, b in zip(sorted(toc_order), sorted(toc_order)[1:])):
         issues.append({"code": "primary_toc_order_conflict"})
     chosen.sort(key=lambda item: positions[item[1].block_id])
+    chosen_groups = {group.id for group, _ in chosen}
     tasks = []
     counter = len(candidates)
     for i, (group, candidate) in enumerate(chosen):
@@ -497,10 +570,10 @@ def recognize_layered(blocks, toc, toc_ids, word_map, calls):
         unresolved = [
             g
             for g in groups
-            if g.id not in {item[0].id for item in chosen}
+            if g.id not in chosen_groups
             and any(
                 start < positions[c.block_id] < end
-                and c.block_id not in toc_ids
+                and primary_structure(c)
                 and short_title(c.text)
                 for c in g.candidates
             )

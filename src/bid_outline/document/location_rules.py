@@ -2,7 +2,7 @@
 import re
 from unicodedata import normalize
 
-VERSION = 'complete-section-rules-5'
+VERSION = 'complete-section-rules-6'
 POSITIONS = {
     'A': re.compile(r'(?:投标|响应)文件(?:的)?(?:内容及)?(?:格式|编制|组成|构成)|须知|前附表|模板|附件|技术标部分|商务技术文件'),
     'B': re.compile(r'评标|评审|评分|评定标|定标办法'),
@@ -19,7 +19,7 @@ GENERIC_C_SIGNAL = re.compile(r'必须|书面明确|(?:提交|提供).{0,18}(?:�
 
 BID_SUBMISSION = r'投标文件|响应文件|投标时|响应时|随投标|随响应'
 TECHNICAL_SUBMISSION = (
-    r'(?:技术|施工组织|施工|培训|系统集成|实施|部署|交付|服务|售后|运维|应急|维护|测试|验收|迁移|安装)'
+    r'(?:技术|施工组织|施工|培训|系统集成|实施|部署|交付|服务|售后|运维|应急|维护|测试|验收|迁移|安装|二次设计|深化设计)'
     r'(?:及实施)?(?:方案|计划|预案|组织设计)|(?:部署|拓扑|交付)图(?:纸)?|(?:技术|交付|实施)?文档清单')
 MANDATORY = r'应当?|须|必须|需|要求|规定'
 COMPILATION = re.compile(
@@ -30,6 +30,15 @@ COMPILATION = re.compile(
     rf'|(?:投标|响应)文件(?:的技术部分)?(?:至少)?(?:包括|包含).{{0,18}}(?:{TECHNICAL_SUBMISSION})'
     rf'|(?:投标人|供应商|响应人)(?:须|应当?|必须)?编制(?:的)?[^，,|<>]{{0,12}}'
     rf'(?:{TECHNICAL_SUBMISSION}).{{0,16}}(?:须包括|应包括|至少包括|包括但不限于|需涵盖)')
+BID_DESIGN_FOR_EVALUATION = re.compile(
+    r'(?:须|应当?|必须|需).{0,45}(?:进行)?(?:二次|深化)设计[，,]'
+    r'.{0,15}(?:投标|响应)文件中(?:所)?(?:提供|提交)的(?:设计)?方案'
+    r'.{0,10}(?:为|作为|用于)(?:本次)?(?:招标)?评审')
+BID_TECHNICAL_DISCLOSURE = re.compile(
+    r'(?:应当?|须|必须|需)(?:在|于)(?:投标|响应)文件中'
+    r'(?:明确|说明|列明|写明|载明)[^，,。；;|]{1,45}'
+    r'(?:检测|测试|验证|测量|检验)(?:方法|方案|步骤)'
+    r'(?:和|及|与|、)(?:数值|指标|参数|标准)')
 
 PERFORMANCE_POSITION = re.compile(
     r'合同|采购公告|招标公告|磋商公告|谈判公告|询价公告|采购邀请|投标邀请|'
@@ -81,8 +90,12 @@ def performance_section(title):
 
 
 def compilation_evidence(text):
-    return next((match[0] for clause in re.split(r'[。；;|]', text)
-                 if (match := COMPILATION.search(clause))), None)
+    for clause in re.split(r'[。；;|]', text):
+        match = (COMPILATION.search(clause) or BID_DESIGN_FOR_EVALUATION.search(clause)
+                 or BID_TECHNICAL_DISCLOSURE.search(clause))
+        if match:
+            return match[0]
+    return None
 
 
 def performance_evidence(text, path):

@@ -8,6 +8,7 @@ from bid_outline.document.locate import position_hits
 from bid_outline.document.location_rules import (LOCAL, DIRECT, VERSION, TECHNICAL_SCORE_TITLE,
     GENERAL_SCORE_TITLE, SCORE_GUIDE_TITLE, compact, position_categories, scoring_table_evidence, section_title)
 from bid_outline.document.paragraph_context import list_groups
+from bid_outline.document.service_plans import resolve_service_plans
 from bid_outline.document.source_index import SourceIndex
 from bid_outline.document.section_blocks import SectionBlocks
 from bid_outline.export.markdown import write_atomic
@@ -145,9 +146,23 @@ class Extraction:
         self.candidates = position_hits(self.index, self.positions)
         elements = self.index.ordered_elements
         annexes = list(resolve_technical_annexes(self.index, self.blocks, self.positions))
+        groups_by_element = {}
+        for group in list_groups(self.index.document):
+            leader_key = self.blocks.element_section.get(group[0].element_id)
+            positions = []
+            for element in group:
+                if self.blocks.element_section.get(element.element_id) != leader_key:
+                    break
+                positions.append(self.index.element_positions[element.element_id])
+            groups_by_element.update({elements[position].element_id: positions for position in positions})
+        service_plans = list(resolve_service_plans(self.index, self.blocks, groups_by_element))
         candidate_id = self.save('rule_candidates', {'positions': [
             {'path': list(path), 'categories': sorted(categories)} for path, categories in self.positions.items()],
-            'candidates': self.candidates, 'technical_annexes': [a.record(elements) for a in annexes]},
+            'candidates': self.candidates, 'technical_annexes': [a.record(elements) for a in annexes],
+            'referenced_service_plans': [
+                {**{key: value for key, value in plan.items() if key != 'positions'},
+                 'element_ids': [elements[position].element_id for position in plan['positions']]}
+                for plan in service_plans]},
             [self.source_id] + self.controls)
         selected = {}
         scoped = {}
@@ -171,21 +186,17 @@ class Extraction:
                 self.note('技术附件定位', annex.reference_ids, annex.title + '：' + annex.issue)
             elif annex.positions:
                 select_scope('C', 'referenced_technical_annex', annex.positions, '明确引用的技术附件：' + annex.title)
+        for plan in service_plans:
+            if plan['issue']:
+                source = plan['reference_element_ids'] + ([plan['lot_element_id']] if plan['lot_element_id'] else [])
+                self.note('投标服务方案引用定位', source, ' '.join(filter(None, [plan['lot'], plan['issue']])))
+            else:
+                select_scope('A', 'referenced_service_plan', plan['positions'], '招标文件引用的标段方案要求：' + plan['lot'])
 
         contract_versions = {compact(element.text): element.element_id for element in elements if re.match(
             r'^\s*(?:备注\s*[：:]\s*)?本章合同条款及格式采用.{0,120}(?:示范文本|标准.{0,25}招标文件)', element.text)}
         if len(contract_versions) > 1:
             self.note('合同版本适用', list(contract_versions.values()), '同一文件列有不同合同范本采用说明，相关条款的适用关系待核')
-
-        groups_by_element = {}
-        for group in list_groups(self.index.document):
-            leader_key = self.blocks.element_section.get(group[0].element_id)
-            positions = []
-            for element in group:
-                if self.blocks.element_section.get(element.element_id) != leader_key:
-                    break
-                positions.append(self.index.element_positions[element.element_id])
-            groups_by_element.update({elements[position].element_id: positions for position in positions})
 
         for node in self.blocks.nodes.values():
             for category, pattern in DIRECT.items():
