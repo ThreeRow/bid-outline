@@ -34,13 +34,14 @@ venv/
 !/docs/prompt_review/
 /docs/prompt_review/*
 !/docs/prompt_review/stage4_final_scope.md
+!/docs/prompt_review/markdown_node_writeup.md
 !/docs/25_规则与模型协同提取实现计划.md
 !/docs/26_模型服务调用说明.md
 !/docs/27_Prompt设计原则与示例.md
 !/docs/28_目录分层优化与全阶段长度感知实施计划.md
-!/docs/40_目录生成与蓝图扩展对接业务设计.md
-!/docs/41_目录生成与蓝图扩展_两项目修改需求.md
-!/docs/42_bid-outline目录节点内容补充路线修改需求.md
+!/docs/43_Markdown目录补写与Expand对接实施.md
+!/docs/44_目录筛选清理与合并讨论.md
+!/docs/历史运行与证据索引.md
 *.log
 *.sqlite3
 *.sqlite3-journal

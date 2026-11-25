@@ -1,6 +1,10 @@
 # 代码导引：模块、文件与运行流转
 
-当前 `main` 是阶段四增量版历史检查点，默认采用 `overall-directory-2`。详见[阶段四增量实现](stage4_additive_implementation.md)。`OverallRunner.directory` 在完整草稿后运行 `workflow/final_scope.py`，通过 `DirectoryHistory.edit` 按节点 ID 保存末端清理和材料标记，再进行 G08 及呈现；详见[末端范围辅助 Prompt 审阅稿](prompt_review/stage4_final_scope.md)。下文保留原阶段四基线和历史代码导引；阅读、组织及详细分析的原有职责仍适用。
+第 43 号路线在 `OverallRunner.draft` 接入。`prepare_c_directory` 先清理 B 展开后的目录，再按配置进入常规 G07-C 或固定树补写。`workflow/writeup_source.py` 负责原文和预算内分批，`workflow/directory_writeup.py` 执行批次并按源序回填，`model/markdown_writeup.py` 按固定树匹配标题和正文。启用方式和验收范围见 [43 号实施文档](43_Markdown目录补写与Expand对接实施.md)。
+
+整体流程仍采用 `overall-directory-2`，目录版本沿用 `DirectoryHistory`。常规目录在 `OverallRunner.directory` 继续做 G08 和呈现，补写路线从固定树直接生成本地 Markdown 和结构化交接材料。下文保留原阶段四基线和历史代码导引，阅读、组织及详细分析的原有职责仍适用。
+
+A 整理与合并通过 `AdaptiveText.scope_a` 移出明确的非技术栏目和真实证明材料。`framework_support.format_basis` 复用同一过滤规则，避免在原文格式恢复时补回这些标题。原答和来源仍可沿产物依赖回查。
 
 核对日期：2026-11-16；本工作区为基于0.16.0的0.19.0.dev4，默认WorkflowRunner为OverallRunner，flow为overall-directory-1。已实现两阶段结构修复及阶段2—4；directory终点输出初步目录，尚未实现review、修订及末端评价维度添加。真实语义质量尚未验收。
 
