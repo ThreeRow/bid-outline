@@ -109,7 +109,8 @@ def score_objects(record):
     """Accept explicit object cells or a labeled paragraph, not arbitrary mentions."""
     text = record['text']
     pieces = [p.strip() for p in text.split('|')]
-    pattern = r'(?:根据.{0,20}?(?:提供的|提交的)|供应商(?:应|须)?提供)([^，。；：:|\n]{2,35}?方案)(?=进行|[,，。；：:、]|\s|$)'
+    pattern = (r'(?:根据.{0,20}?(?:提供的|提交的)|(?:投标人|供应商)(?:应|须)?提供)\s*'
+               r'([^，。；：:|（(\n]{2,35}?(?:方案|计划))(?=进行|[（(,，。；：:、]|\s|$)')
     explicit = []
     for part in pieces:
         label = re.match(r'^(?:\d+(?:\.\d+)*[.、\s]+)?([^。；，：:\n]{2,35})[：:]', part)
@@ -123,6 +124,31 @@ def score_objects(record):
     # One explicit object can be expressed as a short scoring label and a
     # slightly longer prose label; retain both for unique linkage.
     return list(dict.fromkeys([*labels, *prose]))
+
+
+def omitted_score_rows(text, records):
+    """Recover clear scored writing or organization topics from their full source rows."""
+    present = normalized(text)
+    result = []
+    for record in records:
+        raw = record['text']
+        context = normalized(' '.join(record.get('context', ())))
+        if re.search(r'商务(?:评分|部分|分)|价格(?:评分|部分|分)', context):
+            continue
+        if not (re.search(r'\|\s*[1-9]\d*(?:\.\d+)?\s*\|?\s*$', raw) or
+                re.search(r'(?:得|计|最高)\s*[1-9]\d*(?:\.\d+)?\s*分', raw)):
+            continue
+        subjects = [name for name in score_objects(record) if re.fullmatch(
+            r'[^|\n，。；（）()]{0,36}(?:方案|计划|现场演示|项目团队|团队配置|人员配置)', name)]
+        if not subjects or any(label_key(subject) in present for subject in subjects):
+            continue
+        if any(re.fullmatch(r'(?:商务|报价|价格|资格).*', subject) for subject in subjects):
+            continue
+        normalized_row = normalized(raw)
+        if normalized_row not in present:
+            result.append(record)
+            present += normalized_row
+    return result
 
 
 def proof_requirements(roots, records, correspondences=()):

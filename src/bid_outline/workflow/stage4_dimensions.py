@@ -26,6 +26,9 @@ DIMENSIONS = {
     'reliability': r'可靠性|运行可靠|系统可靠',
     'compatibility': r'兼容性|兼容程度|兼容效果',
     'scalability': r'可扩展性|扩展性|扩展能力',
+    'maintainability': r'可维护性|维护便捷性|维护便利性|便于维护',
+    'stability': r'稳定性|运行稳定|系统稳定',
+    'usability': r'易用性|易操作性|操作便捷性|便于使用',
 }
 JUDGMENT = re.compile(r'综合(?:评|比较)|评为|优[、良]|优秀|良好|较好|酌情|分档|程度|是否|评价|评定|优于.{0,18}得\d')
 OBJECTIVE = re.compile(r'未(?:提供|提交|附|配备)|不(?:提供|提交)|每(?:缺|少|有)一?项|缺项|(?:达到|满足).{0,16}(?:阈值|指标)|不满足.{0,12}扣')
@@ -95,6 +98,30 @@ def material(entries):
                        for i, path, target in entries)
 
 
+def add_dimension(path, target, code):
+    name = target['codes'][code]
+    aliases = {label_key(x) for x in [name, *CATALOG_DATA[code]['aliases']]}
+    subject = label_key(path[-1])
+    existing = {label_key(node.title) for node in target['node'].children}
+    if existing & (aliases | {subject + alias for alias in aliases} | {subject + '的' + alias for alias in aliases}):
+        return None
+    if any(not re.search(r'报告|证书|凭证|验收|测试', title) and re.search(DIMENSIONS[code], title)
+           for title in existing):
+        return None
+    target['node'].children.append(Heading(name))
+    return {'path': (*path, name), 'code': code, 'evidence': [r['source'] for r in target['records']]}
+
+
+def add_source_dimensions(roots, records):
+    """Add explicitly scored dimensions to uniquely matched G01 branches."""
+    changes = []
+    for path, target in targets(roots, records).items():
+        for code in target['codes']:
+            if change := add_dimension(path, target, code):
+                changes.append(change)
+    return changes
+
+
 def apply_choices(text, entries):
     if text.strip() == '无':
         return [], []
@@ -108,14 +135,6 @@ def apply_choices(text, entries):
             rejected.append({'reply': line, 'reason': '维度或对象不在本次允许范围'})
             continue
         path, target = permitted[int(match[1])]
-        name = target['codes'][match[2]]
-        aliases = {label_key(x) for x in [name, *CATALOG_DATA[match[2]]['aliases']]}
-        # Match complete labels and a controlled subject prefix. Reports and
-        # test obligations containing a similar word are not dimensions.
-        subject = label_key(path[-1])
-        existing = {label_key(n.title) for n in target['node'].children}
-        if existing & (aliases | {subject + alias for alias in aliases} | {subject + '的' + alias for alias in aliases}):
-            continue
-        target['node'].children.append(Heading(name))
-        changes.append({'path': (*path, name), 'code': match[2], 'evidence': [r['source'] for r in target['records']]})
+        if change := add_dimension(path, target, match[2]):
+            changes.append(change)
     return changes, rejected

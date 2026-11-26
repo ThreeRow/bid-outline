@@ -8,29 +8,32 @@ from bid_outline.model.directory_labels import (
     MATERIAL_SUFFIX, fields, label_key, material_name, normalized, semantic_key,
     without_attachment_reference,
 )
-from bid_outline.model.text_directory import paths
+from bid_outline.model.text_directory import Heading, paths
 from .stage4_evidence import proof_requirements, score_objects
 
 
 SHELL = re.compile(r'(?:(?:投标文件|响应文件|技术标|技术部分|技术文件)?目录|附件)')
 DOCUMENT_ROOT = re.compile(r'(?:[\u4e00-\u9fff]{2,20}(?:政府)?采购)?(?:投标文件|(?:竞争性磋商|竞争性谈判|询价)?响应文件)(?:\((?:技术商务|商务技术|技术)部分\))?|投标文件的?组成')
 ANNEX_LABEL = re.compile(r'^附件[一二三四五六七八九十百]+[、.:：]\s*')
-CONTAINER = re.compile(r'技术(?:标部分|标文件|部分|标|文件|响应文件)')
-DIVISION = re.compile(r'(?:(?:投标|响应)文件(?:的)?)?技术(?:标部分|标文件|部分|标|文件|响应文件)|(?:技术商务|商务技术)(?:标|部分|文件)')
+ANNEX_TITLE = re.compile(r'^附件\s*(?:\d+(?:\s*[-－—–.]\s*\d+)*|[一二三四五六七八九十百]+)\s*[、.．:：]?\s*(?=\D)')
+CONTAINER = re.compile(r'技术(?:标部分|标文件|部分|标|文件|响应文件|响应部分)')
+DIVISION = re.compile(r'(?:(?:投标|响应)文件(?:的)?)?技术(?:标部分|标文件|部分|标|文件|响应文件|响应部分)|(?:技术商务|商务技术)(?:标|部分|文件)')
 NONTECH = re.compile(r'投标函|响应函|开标(?:\(报价\))?一览表|(?:投标|响应)?(?:分项|明细)?报价(?:明细|一览)?表|'
     r'工程量清单报价表|投标保证金|(?:普通|一般)?资格证明(?:文件)?|营业执照|'
     r'(?:法人|法定代表人)(?:\(或单位负责人\))?授权书|商务(?:要求|条款|条件)?(?:响应及偏离|响应|偏离)表|'
-    r'信用中国(?:网站截图)?|合同文本|投标人须知(?:前附表)?|投标申请及声明|磋商申请及声明|'
-    r'资格(?:性)?审查(?:内容|资料|文件)|价格扣除证明文件|无重大违法记录声明|中小企业声明函|'
+    r'信用中国(?:网站截图)?|(?:[\u4e00-\u9fff]{0,20})政府采购事前信用承诺书|合同文本|投标人须知(?:前附表)?|投标申请及声明|磋商申请及声明|'
+    r'资格(?:性)?审查(?:内容|资料|文件)|特定资格要求的证明文件|价格扣除证明文件|无重大违法记录声明|'
+    r'中小企业声明函|残疾人福利性单位声明函|'
     r'法定代表人授权委托书|(?:评审|评分)索引表|(?:投标|响应)文件主要目录')
-FORM = re.compile(r'(?:(?:投标货物)?技术[^、，；]{0,20}(?:偏离|响应|对照)表|采购需求条款偏离表|'
+FORM = re.compile(r'(?:(?:投标货物)?技术[^、，；]{0,20}(?:偏离|响应|对照)表|采购需求条款偏离表|服务需求响应表|'
                   r'(?:设备|产品)配置清单|供货一览表|(?:投标项目)?主要产品一览表|'
+                  r'(?:投标人拟投入本项目的)?项目组成员员?情况一览表|'
                   r'(?:主要投标)?标的[^、，；]{0,10}(?:一览|情况)表)(?:\((?:不含报价|含[★☆▲△■、,及和一般项]{1,20})\))?')
 TECH = re.compile(r'技术|实施|施工|验收|培训|设备|售后|运维|配置|测试|交付|部署|项目(?:经理|团队|人员|配备)|'
                   r'检测|履约|联调|优于采购需求|(?:项目)?(?:人员|团队)(?:组织|安排|分工)|岗位职责|职责分工|组织架构')
 MIXED = re.compile(r'基本文件|商务|资格|资信|信用|合同|报价|开标|保证金|须知')
-NUMBERED = re.compile(r'^\s*(?:[一二三四五六七八九十百]+[、．.]|[（(][一二三四五六七八九十百\d]+[）)]|'
-    r'\d+(?:[.．]\d+)*[、．.)]|[a-zA-Z]\d+[、．.])\s*')
+NUMBERED = re.compile(r'^\s*(?:[一二三四五六七八九十百]+\s*[、．.]|[（(][一二三四五六七八九十百\d]+[）)]|'
+    r'\d+(?:[.．]\d+)*\s*[、．.)]|[a-zA-Z]\d+[、．.])\s*')
 A_NONTECH = re.compile(r'(?:(?:投标|响应|分项)?报价(?:部分|文件|说明|明细|清单)?|'
                        r'商务(?:标|部分|文件|报价)?|资格(?:及资信)?(?:证明)?(?:部分|材料|文件)?|'
                        r'磋商响应函|'
@@ -48,6 +51,11 @@ WRITE_DELIVERABLE = re.compile(r'(?:方案|计划|设计|措施)(?:以及|和|�
 REPORT = re.compile(r'(?:检测|检验|测试)报告')
 TECHNICAL_TOPIC = re.compile(r'(?:项目)?(?:团队|人员)(?:组织|配置|安排|分工)?|(?:岗位)?职责(?:分工)?|组织架构')
 CERTIFICATE_WITH_NOTES = re.compile(r'([^()]*证书)\(([^()]+)\)')
+PROOF_WITH_NOTES = re.compile(r'([^()]+(?:复印件|扫描件|证明材料|证明文件|社保(?:缴纳)?证明|认证|报告|证明))\(([^()]+)\)')
+SUPPLIED_DOCUMENT = re.compile(r'.*(?:合同|凭据|凭证|许可证|通知书|任命书)(?:复印件|扫描件|原件)|'
+                               r'.*(?:社保|社会保险)(?:缴纳|参保)?(?:证明|凭据|凭证|记录)|'
+                               r'.*社保(?:缴纳|参保)?(?:证明|凭据)?或劳动合同(?:证明|复印件|扫描件)?|'
+                               r'(?:[\w/·-]{0,35})(?:体系认证|cmmi认证|证书证明|等级证明)')
 PROOF_SUBMISSION = re.compile(r'提供|提交|附上|附后|随附|出具|须附|需附|复印件|扫描件|原件|作为证明|否则不得分')
 GENERIC_PROOFS = {
     '人员名单': ('人员名单', '人员名册', '成员名单'),
@@ -77,7 +85,7 @@ def material_only(title, records=(), *, a_format=False):
         return False
     parts = re.split(r'[、,]|以及|及|与|和', bare)
     if any(TECHNICAL_TOPIC.fullmatch(part) for part in parts) or not (
-            material_name(bare) or A_PROOF.fullmatch(bare) or
+            material_name(bare) or A_PROOF.fullmatch(bare) or SUPPLIED_DOCUMENT.fullmatch(bare) or
             all(material_name(part) or A_PROOF.fullmatch(part) for part in parts)):
         return False
     if not REPORT.search(bare):
@@ -85,15 +93,25 @@ def material_only(title, records=(), *, a_format=False):
     # A test report can also be a deliverable written during implementation.
     texts = [record.get('_search') or normalized(record['text']) for record in records]
     return not authored_report(title, texts) and (
-        a_format or bool(EXISTING_REPORT.search(key)) or any(
-            re.search(re.escape(bare) + r'.{0,12}(?:原件|复印件|扫描件)|'
-                      r'(?:第三方|检测机构|检验机构|已取得|CMA|CNAS).{0,16}' + re.escape(bare), text, re.I)
-            for text in texts))
+        a_format or bool(EXISTING_REPORT.search(key)) or any(supplied_report_matches(bare, text) for text in texts))
+
+
+def supplied_report_matches(title, text):
+    report = re.fullmatch(r'(.*)((?:检测|检验|测试)报告)', title)
+    if not report:
+        return False
+    if re.search(re.escape(title) + r'.{0,12}(?:原件|复印件|扫描件)|'
+                 r'(?:第三方|检测机构|检验机构|已取得|CMA|CNAS).{0,16}' + re.escape(title) +
+                 r'|(?:提供|证明|佐证).{0,30}' + re.escape(title), text, re.I):
+        return True
+    subject = report[1]
+    return (len(subject) >= 3 and subject in text and bool(
+        re.search(r'(?:第三方|检测机构|检验机构|CMA|CNAS).{0,22}' + report[2], text, re.I)))
 
 
 def material_key(title):
     key = MATERIAL_SUFFIX.sub('', _purpose(title))
-    if match := CERTIFICATE_WITH_NOTES.fullmatch(key):
+    if match := CERTIFICATE_WITH_NOTES.fullmatch(key) or PROOF_WITH_NOTES.fullmatch(key):
         detail = match[2]
         if not WRITE_DELIVERABLE.search(detail) and not any(
                 TECHNICAL_TOPIC.fullmatch(part) for part in re.split(r'[、,；;]', detail)):
@@ -240,6 +258,48 @@ def _purpose(title):
     return ANNEX_LABEL.sub('', label_key(without_attachment_reference(title)))
 
 
+def display_wrapper(title, children, a_records=()):
+    key = _purpose(title)
+    if DIVISION.fullmatch(key) or DOCUMENT_ROOT.fullmatch(key) or PACKAGE_WRAPPER.fullmatch(key) or role(title) == 'shell':
+        return True
+    if key != '服务方案' or len(children) < 2:
+        return False
+    # A named service plan can itself be a deliverable. Lift it when the
+    # source template enumerates its actual writing sections.
+    outline = {normalized(NUMBERED.sub('', line.strip())) for record in a_records
+               for line in record['text'].splitlines() if NUMBERED.match(line.strip())}
+    return sum(_purpose(child.title) in outline for child in children) >= 2
+
+
+def clean_attachment_labels(roots, a_records):
+    """Keep literal annex headings and move citation-only numbering out of titles."""
+    candidates = defaultdict(set)
+    literal = set()
+    for record in a_records:
+        for line in [*record['text'].splitlines(), *record['source'].get('section_path', ())]:
+            title = NUMBERED.sub('', line.strip()).rstrip('。；;')
+            title = re.sub(r'^[★▲※*]\s*', '', title)
+            if not title or len(title) > 120:
+                continue
+            literal.add(normalized(title))
+            bare = without_attachment_reference(title)
+            if bare != title:
+                candidates[_purpose(bare)].add(bare)
+    changes = []
+    for path, node in paths(roots):
+        title = node.title
+        if normalized(NUMBERED.sub('', title)) in literal and title == without_attachment_reference(title):
+            continue
+        bare = without_attachment_reference(title)
+        display = ANNEX_TITLE.sub('', bare)
+        expected = candidates[_purpose(display)]
+        if bare != title or display != bare:
+            node.title = next(iter(expected)) if len(expected) == 1 else display
+            if node.title != title:
+                changes.append({'path': list(path), 'new_title': node.title, 'reason': '附件引用保留在原文来源'})
+    return changes
+
+
 def only_admin(text):
     value = normalized(text)
     return bool(ONLY_ADMIN.search(value) and not DUAL_USE_TEXT.search(value))
@@ -247,8 +307,20 @@ def only_admin(text):
 
 def is_form(title, a_records):
     key = _purpose(title)
-    return role(title) == 'form' or bool(SUBMISSION_FORM.fullmatch(key) and any(
-        key in (record.get('_search') or normalized(record['text'])) for record in a_records))
+    if role(title) == 'form':
+        return True
+    return bool((SUBMISSION_FORM.fullmatch(key) or re.fullmatch(r'项目(?:组人员|团队|配备人员)', key)) and any(
+        key in map(_purpose, record['source'].get('section_path', ())) and
+        re.search(r'姓名.*(?:岗位|职务|职责)|(?:岗位|职务|职责).*姓名', record.get('_search') or normalized(record['text']))
+        or SUBMISSION_FORM.fullmatch(key) and key in normalized(record['text']) for record in a_records))
+
+
+def original_form_field(form, title, records):
+    form_key, key = _purpose(form), _purpose(title)
+    return any((form_key in map(_purpose, record['source'].get('section_path', ())) or
+                form_key in (record.get('_search') or normalized(record['text']))) and
+               any(_purpose(cell) == key for cell in re.split(r'[|\n]', record['text']))
+               for record in records)
 
 
 def material_branch(node, records, *, a_format=False):
@@ -273,11 +345,11 @@ def clean_draft(roots, bindings=(), *, a_records=(), b_records=(), records=(), a
         return (role(title) == 'nontechnical' or ADMIN.fullmatch(key) or A_NONTECH.fullmatch(key)
                 or COVER.fullmatch(key) or NONTECH_SUBMITTAL.fullmatch(key))
 
-    def visit(group, parent=()):
+    def visit(group, parent=(), form=None):
         for node in group:
             path = (*parent, node.title)
-            if is_form(node.title, a_records):
-                yield node
+            if is_form(node.title, a_records) or form and original_form_field(form, node.title, a_records):
+                yield replace(node, children=list(visit(node.children, path, form or node.title)))
                 continue
             if eligible is not None and path not in eligible:
                 yield replace(node, children=list(visit(node.children, path)))
@@ -462,10 +534,12 @@ def inspect(nodes, roots, sources, correspondences, judgments=None):
             technical = entry['kind'] in {'technical', 'form', 'technical_container'}
             contextual = inherited_admin and bool(CONTEXTUAL.fullmatch(key))
             document_shell = bool(DOCUMENT_ROOT.fullmatch(label_key(title))) and parent is None
-            division = bool(DIVISION.fullmatch(key)) and parent is None and not inside_form
+            division = parent is None and not inside_form and display_wrapper(
+                title, [Heading(child['title']) for child in children[node_id]], a_records)
             wrapper = bool(PACKAGE_WRAPPER.fullmatch(key)) and not inside_form
             shell = division or wrapper or (not protected and (entry['kind'] == 'shell' or document_shell))
-            real_material = not inside_form and (not admin or any('B 评分证明' in reason for reason in entry['positive'])) and material_only(
+            field = entry['form_child'] and original_form_field(entry['path'][-2], title, a_records)
+            real_material = entry['kind'] != 'form' and not field and (not admin or any('B 评分证明' in reason for reason in entry['positive'])) and material_only(
                 title, all_records)
             child_outcomes = visit(node_id, (admin or contextual) and not protected and key != '政府采购政策', real_material)
             if all(child['delete'] or child.get('material_detail') for child in child_outcomes) and real_material:
@@ -533,7 +607,7 @@ def inspect(nodes, roots, sources, correspondences, judgments=None):
         for item in group:
             if item['delete']:
                 continue
-            if item['lift']:
+            if item.get('lift'):
                 yield from visible(item['children'])
             else:
                 yield item
@@ -562,7 +636,7 @@ def inspect(nodes, roots, sources, correspondences, judgments=None):
                               **({'material_paths': [list(path) for path in item['materials']]} if item.get('materials') else {})})
                 continue
             inner = item['children']
-            if item['lift']:
+            if item.get('lift'):
                 edits.append({'node_id': node_id, 'action': 'lift', 'reason': item['lift_reason']})
                 compile_level(inner)
                 continue
@@ -620,7 +694,7 @@ def material_requirements(roots, sources, correspondences, removals):
         for category, labeled in source_groups.items():
             for record, defined in labeled:
                 text = record.get('_search') or normalized(record['text'])
-                if not any(term in text for term in terms) or not (
+                if not (any(term in text for term in terms) or supplied_report_matches(key, text)) or not (
                         PROOF_SUBMISSION.search(text) or category == 'B' and defined):
                     continue
                 if only_admin(' '.join([*record['context'], record['text']])):

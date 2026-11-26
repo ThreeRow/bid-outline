@@ -1,6 +1,9 @@
 from bid_outline.model.directory_labels import fields
 from bid_outline.model.text_directory import parse, paths, render
-from bid_outline.workflow.framework_support import bound_formats, clean_scope, excluded_scope_paths, format_basis, repair_format
+from bid_outline.workflow import deviation_forms, framework_fusion
+from bid_outline.workflow.framework_support import (
+    bound_formats, clean_scope, excluded_scope_paths, format_basis, repair_format, restore_numbered_peers,
+)
 from bid_outline.workflow.stage4_dimensions import apply_choices, material, targets
 from bid_outline.workflow.stage4_evidence import anchored_records, conditional_limits, missing_proofs, proof_requirements, supplement
 from bid_outline.workflow.whole_adoption import merge_whole
@@ -13,6 +16,46 @@ def nodes(text):
 
 def source(text, section=(), ident='source', context=()):
     return {'text': text, 'context': list(context), 'source': {'element_ids': [ident], 'section_path': list(section)}}
+
+
+def test_g02_assembles_independent_relations_and_keeps_failed_branches():
+    a = nodes('# 技术方案\n# 项目实施\n# 服务需求响应表')
+    b = nodes('# 解决方案\n## 架构\n# 部署计划\n## 环境\n# 售后服务\n## 响应流程\n# 项目培训')
+    branches = [(f'B{i:02d}', node, f'source-{i}', '') for i, node in enumerate(b, 1)]
+    targets = framework_fusion.recipients(a, [])
+    assert set(targets) == {'A01', 'A02'}
+    decisions, invalid = framework_fusion.relation_rows(
+        'B01：合并：A01\nB02：挂接：A02\nB04：挂接：A03\nB99：并列', branches, targets)
+    records = framework_fusion.assemble(a, targets, branches, decisions)
+    assert invalid == ['B99：并列']
+    assert [record['action'] for record in records] == ['合并', '挂接', '并列', '并列']
+    assert all(record.get('reason') for record in records[2:])
+    assert render(a) == ('技术方案\n  架构\n项目实施\n  部署计划\n    环境\n服务需求响应表\n'
+                         '售后服务\n  响应流程\n项目培训')
+
+
+def test_a_numbered_source_keeps_siblings_even_if_markdown_is_valid():
+    section = ['第六章 投标文件格式']
+    formats = [source(title, section, str(i)) for i, title in enumerate((
+        '十三、技术要求响应及偏离表（格式附后）', '十四、商务要求响应及偏离表（格式附后）',
+        '十五、开标一览表（格式附后）', '十六、技术方案、服务承诺、培训承诺等'))]
+    candidate = nodes('# 十三、技术要求响应及偏离表\n## 十四、商务要求响应及偏离表\n'
+                      '### 十五、开标一览表\n#### 十六、技术方案、服务承诺、培训承诺等')
+    assert restore_numbered_peers(candidate, formats)
+    assert len(candidate) == 4 and all(not node.children for node in candidate)
+
+
+def test_deviation_forms_take_the_literal_template_and_preserve_misplaced_branches():
+    original = [source('3.技术要求响应及偏离表（格式见附件3）', ['投标文件格式', '基本目录']),
+                source('技术要求响应及偏离表、商务要求响应及偏离表', ['投标文件的编制']),
+                source('附件3 技术要求响应及偏离表', ['投标文件格式']),
+                source('5.可选技术偏离表（如有）', ['投标文件格式'])]
+    forms = deviation_forms.registered_forms(original)
+    candidate = nodes('# 技术要求响应及偏离表\n## 备注\n## 部署方案\n# 可选技术偏离表（如有）\n# 技术培训')
+    repaired, removed = deviation_forms.reconcile(candidate, forms, restore_missing=True)
+    assert len(removed) == 2
+    assert render(repaired) == '附件3 技术要求响应及偏离表\n部署方案\n技术培训'
+    assert render(deviation_forms.visible_roots(repaired)) == '部署方案\n技术培训'
 
 
 def test_title_metadata_retains_optionality_and_scoring_notes():

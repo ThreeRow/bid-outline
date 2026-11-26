@@ -2,19 +2,77 @@
 from collections import Counter, defaultdict
 import re
 
-from bid_outline.model.directory_labels import fields, label_key, semantic_key
+from bid_outline.model.directory_labels import fields, label_key, semantic_key, without_attachment_reference
 from bid_outline.model.text_directory import Heading, parse, paths
-from .directory_cleanup import NUMBERED, a_directory_scope, role
+from .directory_cleanup import DIVISION, NUMBERED, a_directory_scope, is_form, role
 from .directory_cleanup import clean_scope as clean_scope, excluded_scope_paths as excluded_scope_paths
 
 
 A_FORMAT_SECTION = re.compile(r'(?:(?:投标|响应)文件(?:的)?(?:技术部分)?(?:格式|模板)|'
                               r'技术(?:标部分|标|部分|文件)(?:格式|模板)?|基本目录)$')
+PERSONNEL_LIST = re.compile(r'(?:投标人(?:拟投入本项目的)?)?项目组成员员?情况一览表')
+PEER = re.compile(r'^\s*([一二三四五六七八九十百]+|\d+)\s*[、．.]\s*(.+?)\s*$')
+
+
+def peer_label(title):
+    return label_key(re.sub(r'[（(]格式(?:附后|另附)[）)]$', '', NUMBERED.sub('', title)).strip('。；;'))
+
+
+def numbered_peers(originals):
+    groups = defaultdict(dict)
+    for record in originals:
+        source = record['source']
+        section = tuple(source.get('section_path', ()))
+        if not section or not A_FORMAT_SECTION.search(label_key(section[-1])):
+            continue
+        for line in record['text'].splitlines():
+            if (row := PEER.fullmatch(line)) and not re.search(r'[。；;]|[.．]\d', row[2]):
+                groups[section].setdefault(row[1], {}).setdefault(peer_label(row[2]), (row[2], source))
+    return [items for group in groups.values() if len(group) >= 2 and all(len(v) == 1 for v in group.values())
+            if (items := {number: next(iter(by_title.values())) for number, by_title in group.items()})]
+
+
+def restore_numbered_peers(roots, originals):
+    """Undo chains of source-confirmed peers before removing their false parents."""
+    evidence = numbered_peers(originals)
+    changes = []
+
+    def index(node, siblings):
+        marker = PEER.fullmatch(node.title)
+        label = peer_label(marker[2] if marker else node.title)
+        matches = [i for i, (number, (title, _)) in enumerate(siblings.items())
+                   if (not marker or number == marker[1]) and peer_label(title) == label]
+        return matches[0] if len(matches) == 1 else None
+
+    def repair(nodes, parent=()):
+        updated = []
+        for node in nodes:
+            path = (*parent, node.title)
+            repair(node.children, path)
+            updated.append(node)
+            following = []
+            for child in node.children:
+                matches = [(group, j) for group in evidence if (i := index(node, group)) is not None and
+                           (j := index(child, group)) is not None and i < j]
+                if len(matches) != 1:
+                    following.append(child)
+                    continue
+                group, position = matches[0]
+                row = list(group.values())[position]
+                changes.append({'path': [*path, child.title], 'new_path': [*parent, child.title],
+                                'source': row[1], 'reason': '恢复原文编号清单中的同级栏目'})
+                updated.append(child)
+            node.children = following
+        nodes[:] = updated
+
+    repair(roots)
+    return changes
 
 
 def matches(candidate, specified):
-    a, b = semantic_key(candidate), semantic_key(specified)
-    return a[0] == b[0] and all(not x or not y or x == y for x, y in zip(a[1:], b[1:]))
+    a, b = (semantic_key(without_attachment_reference(NUMBERED.sub('', title))) for title in (candidate, specified))
+    same_title = a[0] == b[0] or bool(PERSONNEL_LIST.fullmatch(a[0]) and PERSONNEL_LIST.fullmatch(b[0]))
+    return same_title and all(not x or not y or x == y for x, y in zip(a[1:], b[1:]))
 
 
 def wrapped(nodes, path=()):
@@ -39,6 +97,9 @@ def format_basis(organized, originals):
             title = NUMBERED.sub('', line).strip()
             if title:
                 lines[label_key(title)].append({**source['source'], 'line': index, 'quote': raw, 'title': title})
+                if PERSONNEL_LIST.fullmatch(label_key(title.rstrip('；;。'))):
+                    lines['项目组成员员情况一览表'].append({**source['source'], 'line': index, 'quote': raw,
+                                                         'title': title.rstrip('；;。')})
             if is_toc and not source['source']['section_path'] and fields(title).get('attachment_number'):
                 toc.append((title, source['source']['element_ids']))
             if m := re.fullmatch(r'([A-Za-z])(\d+)[、．.]\s*(.+)', line.strip()):
@@ -88,12 +149,13 @@ def format_basis(organized, originals):
         for path, _ in wrapped(scoped_roots):
             title = path[-1]
             kind = role(title)
-            if not structure and kind not in {'technical', 'form', 'technical_container'} and not any(
+            if not structure and kind not in {'technical', 'form', 'technical_container'} and not is_form(title, originals) and not any(
                     role(part) == 'technical_container' for part in path[:-1]):
                 continue
             if kind == 'nontechnical':
                 continue
-            hits = [line for line in lines[label_key(title)] if matches(line['title'], title)]
+            key = '项目组成员员情况一览表' if PERSONNEL_LIST.fullmatch(label_key(title)) else label_key(title)
+            hits = [line for line in lines[key] if matches(line['title'], title)]
             if structure == 'explicit_peers' or (structure and len(path) > 1):
                 hits = [line for line in hits if set(line['element_ids']).intersection(basis)]
             attachment = fields(title).get('attachment_number')
@@ -115,6 +177,19 @@ def format_basis(organized, originals):
             local.append({'path': path, 'title': hits[0]['title'], 'sources': hits, 'basis': basis,
                           'structure': structure})
         result.append(local)
+    # A listed personnel form is defined by the named submission and its
+    # fields, even if an A draft has omitted the heading.
+    for group in numbered_peers(originals):
+        if any(title == '项目组人员' and is_form(title, originals) for title, _ in group.values()):
+            result.append([{'path': [title], 'title': title, 'sources': [{**source, 'quote': title, 'title': title}],
+                            'basis': source['element_ids'], 'structure': 'explicit_peers'}
+                           for title, source in group.values() if role(title) == 'technical' or is_form(title, originals)])
+    named_personnel = lines['项目组成员员情况一览表']
+    if len({label_key(hit['title']) for hit in named_personnel}) == 1:
+        hit = named_personnel[0]
+        if NUMBERED.match(hit['quote']):
+            result.append([{'path': [hit['title']], 'title': hit['title'], 'sources': named_personnel,
+                            'basis': hit['element_ids'], 'structure': 'explicit_peers'}])
     strong = [r for group in result for r in group if r['structure']]
     return [[r for r in group if r['structure'] or not any(
         semantic_key(r['title']) == semantic_key(s['title']) and r['path'] != s['path'] and
@@ -239,11 +314,18 @@ def repair_format(roots, inventories):
 def bound_formats(roots, inventories):
     result = []
     all_paths = [path for path, _ in wrapped(roots)]
+    def matches_path(path, record):
+        wanted = record['path']
+        if len(wanted) == len(path) and all(matches(a, b) for a, b in zip(path, wanted)):
+            return True
+        if path and record.get('structure') == 'section_list' and len(wanted) == len(path) + 1:
+            return role(wanted[0]) == 'technical_container' and all(matches(a, b) for a, b in zip(path, wanted[1:]))
+        return (len(path) == 2 and len(wanted) == 1 and record.get('structure') == 'explicit_peers' and
+                DIVISION.fullmatch(label_key(NUMBERED.sub('', path[0]))) is not None and matches(path[1], wanted[0]))
     for path, _ in paths(roots):
         meaningful = tuple(t for t in path if role(t) != 'shell')
-        matching = [r for group in inventories for r in group if len(r['path']) == len(meaningful) and
-                    all(matches(a, b) for a, b in zip(meaningful, r['path']))]
-        if matching and all(sum(len(p) == len(r['path']) and all(matches(a, b) for a, b in zip(p, r['path']))
-                                for p in all_paths) == 1 for r in matching):
+        matching = [r for group in inventories for r in group if matches_path(meaningful, r) and
+                    sum(matches_path(p, r) for p in all_paths) == 1]
+        if matching:
             result.append({'path': path, 'records': matching})
     return result

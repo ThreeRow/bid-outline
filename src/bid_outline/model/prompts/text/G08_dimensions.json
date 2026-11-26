@@ -62,5 +62,17 @@
       "可扩展性",
       "扩展性"
     ]
+  },
+  "maintainability": {
+    "title": "维护便利性",
+    "aliases": ["可维护性", "维护便捷性", "维护便利性"]
+  },
+  "stability": {
+    "title": "运行稳定性",
+    "aliases": ["稳定性", "系统稳定性"]
+  },
+  "usability": {
+    "title": "操作便捷性",
+    "aliases": ["易用性", "易操作性"]
   }
 }

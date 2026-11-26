@@ -5,7 +5,9 @@ from bid_outline.model.text_tasks import TextMaterial
 from bid_outline.model.text_directory import parse, paths, render
 from bid_outline.model.directory_labels import ATTACHMENT_REFERENCE, label_key, without_attachment_reference
 from .common import bounded_map, identity
-from .directory_cleanup import a_directory_scope
+from .directory_cleanup import a_directory_scope, clean_attachment_labels
+from .deviation_forms import reconcile, restore_positions, visible_roots
+from .framework_support import restore_numbered_peers
 
 
 def retain_format_references(previous, merged):
@@ -48,13 +50,20 @@ class AdaptiveText:
         tree = parse(item['text'], allow_flat=True)
         if tree.status != 'parse':
             return item
+        original = render(tree.roots)
         sources = getattr(self.runner, 'sources', None)
-        roots, removed = a_directory_scope(tree.roots, sources('A') if sources else ())
-        if not removed:
+        records = sources('A') if sources else ()
+        repairs = restore_numbered_peers(tree.roots, records)
+        roots, removed = a_directory_scope(tree.roots, records)
+        repairs.extend(clean_attachment_labels(roots, records))
+        if fixed_forms := getattr(self.runner, 'fixed_deviations', None):
+            roots, cuts = reconcile(roots, fixed_forms())
+            removed.extend(cuts)
+        text = render_headings(roots) if tree.depth <= 6 else render(roots)
+        if not (removed or repairs or render(roots) != original):
             return item
         scoped = {key: value for key, value in item.items() if key != 'directory_version_artifact_id'}
-        text = render_headings(roots) if tree.depth <= 6 else render(roots)
-        scoped.update(self.save(text, [item['artifact_id']], a_scope_removals=removed))
+        scoped.update(self.save(text, [item['artifact_id']], a_scope_removals=removed, a_source_repairs=repairs))
         if record_cleanup := getattr(self.runner, 'record_cleanup', None):
             record_cleanup('A', scoped, removed)
         return {**scoped, 'no_content': not roots}
@@ -185,14 +194,26 @@ class AdaptiveText:
         task = 'E03-' + category
         if category == 'A':
             items = map(self.scope_a, items)
+        elif category == 'B' and (restore_b := getattr(self.runner, 'restore_b', None)):
+            items = map(restore_b, items)
         current = [x for x in items if not x.get('no_content')]
         if not current:
             return []
         if len(current) == 1 and not force and not current[0].get('requires_consolidation'):
             return current
         def material(group):
-            return '\n\n'.join(('来源区域：' + x['source_heading'] + '\n' if x.get('source_heading') else '')
-                               + (format_input_tree(x['text']) if category == 'A' else x['text']) for x in group)
+            pieces = []
+            for item in group:
+                text = item['text']
+                if category == 'A':
+                    if getattr(self.runner, 'fixed_deviations', None):
+                        tree = parse(text, allow_flat=True)
+                        if tree.status == 'parse':
+                            text = render_headings(visible_roots(tree.roots))
+                    text = format_input_tree(text)
+                if text:
+                    pieces.append(('来源区域：' + item['source_heading'] + '\n' if item.get('source_heading') else '') + text)
+            return '\n\n'.join(pieces)
         seen = set()
         for level in range(self.config.summary_levels):
             signature = identity('', [x['text'] for x in current])
@@ -209,10 +230,15 @@ class AdaptiveText:
                     return group, False
                 if len(group) == 1 and not force and not group[0].get('requires_consolidation'):
                     return group, True
-                result = await self.runner.attempt(task, material(group),
+                request = material(group)
+                if not request:
+                    return group, True
+                result = await self.runner.attempt(task, request,
                     [x['artifact_id'] for x in group], f'{category}整合:{level}:{n}')
                 if category == 'A' and result and not result.get('no_content'):
                     result = self.scope_a(result)
+                elif category == 'B' and result and restore_b:
+                    result = restore_b(result)
                 if result is None or result.get('no_content'):
                     if result:
                         self.runner.unprocessed.append({'task_type': task, 'scope': category,
@@ -221,6 +247,14 @@ class AdaptiveText:
                     return group, False
                 if category == 'A':
                     restored = retain_format_references([x['text'] for x in group], result['text'])
+                    if getattr(self.runner, 'fixed_deviations', None):
+                        tree = parse(restored, allow_flat=True)
+                        if tree.status == 'parse':
+                            roots = visible_roots(tree.roots)
+                            if not roots:
+                                return group, False
+                            restore_positions(roots, [parse(x['text'], allow_flat=True).roots for x in group])
+                            restored = render(roots)
                     if restored != result['text']:
                         dependencies = [result['artifact_id']] + [x['artifact_id'] for x in group]
                         result = {**result, **self.save(restored, dependencies, format_references_restored=True)}
