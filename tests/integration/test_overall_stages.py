@@ -29,7 +29,7 @@ RESPONSES = {
     'N01-B': ['实施方案包括部署和联调，按完整性评价。'],
     'N01-C': ['必须提供培训安排，响应时间不超过2小时。'],
     'G01': ['实施方案'],
-    'G02': ['商务技术部分\n  总体方案\n  实施方案\n资格证明\n  营业执照\n报价表\n  分项报价'],
+    'G02': ['B01：并列'],
     'G03': ['1：改名：技术部分'],
     'G04-B': ['实施方案：部署、联调分别展开；完整性评价实施方案。'],
     'G04-C': ['培训安排必须提供；响应时间不超过2小时，适用于本项目。'],
@@ -53,19 +53,21 @@ async def execute(path, stop='technical', *, replies=None, resume=False, stage_i
 
 def test_a_scope_filters_both_organization_and_consolidation(tmp_path, monkeypatch):
     original = document()
+    original.elements[0].text = '投标文件应包括技术要求响应及偏离表和技术概述。'
+    original.elements[0].text += '\n附件2 技术要求响应及偏离表\n技术概述'
     original.elements[1].section_path = ['技术文件模板']
     original.elements[1].text = '技术文件模板列明项目实施方案。'
     original.elements = original.elements[:2]
     monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
-    replies = {'N01-A': ['# 技术要求响应及偏离表（格式见附件2）\n## 证明材料\n# 分项报价表\n# 商务文件\n# 磋商响应函',
+    replies = {'N01-A': ['# 技术要求响应及偏离表（格式见附件2）\n## 证明材料\n# 技术概述\n# 分项报价表\n# 商务文件\n# 磋商响应函',
                          '# 项目实施方案\n## 人员证明材料（加盖公章）'],
-               'E03-A': ['# 技术要求响应及偏离表\n# 项目实施方案\n## 项目团队成员名单\n'
+               'E03-A': ['# 技术概述\n# 项目实施方案\n## 项目团队成员名单\n'
                          '## 设备检测报告、人员证明材料\n# 资格证明文件\n# 三、符合性审查内容']}
     result, client = asyncio.run(execute(tmp_path, 'organized', replies=replies))
     request = next(r for r in client.requests if r['_task_type'] == 'E03-A')['messages'][-1]['content']
     supplied = request.split('\n\n---\n\n', 1)[1]
-    assert all(title not in supplied for title in ('证明材料', '分项报价表', '商务文件', '磋商响应函'))
-    assert result['organized']['A'] == '技术要求响应及偏离表（格式见附件2）\n项目实施方案'
+    assert all(title not in supplied for title in ('偏离表', '证明材料', '分项报价表', '商务文件', '磋商响应函'))
+    assert result['organized']['A'] == '附件2 技术要求响应及偏离表\n技术概述\n项目实施方案'
     assert '设备检测报告' in next(row['text'] for row in result['stages'] if row['task_type'] == 'E03-A')
 
 
@@ -89,6 +91,33 @@ def test_c_only_starts_directory_then_next_analysis_supplements_it(tmp_path, mon
     assert '完整当前目录：\n# 培训方案' in calls[1]['messages'][-1]['content']
     assert result['stage4_completed'] and '巡检安排' in result['draft_text']
     assert result['state']['c_generation_route']['route'] == 'c_only'
+
+
+@pytest.mark.parametrize('route', ['standard', 'writeup'])
+def test_c_starts_from_only_fixed_form_and_keeps_it_out_of_model_directories(tmp_path, monkeypatch, route):
+    original = document()
+    original.elements[0].text = '附件6：技术需求偏离表'
+    original.elements = [original.elements[0], original.elements[2]]
+    monkeypatch.setitem(execute.__globals__, 'document', lambda: original)
+    replies = {**RESPONSES, 'N01-A': ['# 附件6：技术需求偏离表'],
+               'G07-C-INIT': ['# 项目实施方案\n## 培训安排'],
+               WRITEUP_TASK: ['# 项目实施方案\n## 培训安排\n\n必须提供培训安排。']}
+    result, client = asyncio.run(execute(tmp_path, 'draft', route=route, replies=replies))
+    c_requests = [row for row in client.requests if row['_task_type'].startswith('G07-C')]
+    assert c_requests[0]['_task_type'] == 'G07-C-INIT'
+    assert all('技术需求偏离表' not in row['messages'][-1]['content'] for row in c_requests)
+    assert result['state']['c_generation_route']['route'] == 'c_only'
+    store = ArtifactStore(tmp_path)
+    final = store.get(result['state']['draft']['directory_version_artifact_id'])['nodes']
+    base = store.get(result['state']['expanded']['directory_version_artifact_id'])['nodes']
+    table, = [node for node in final if '偏离表' in node['title']]
+    assert table['node_id'] == base[0]['node_id']
+    assert table['title'] == '附件6：技术需求偏离表'
+    assert all(node['parent_id'] != table['node_id'] for node in final)
+    if route == 'writeup':
+        handoff = result['state']['directory_writeup']['handoff']
+        assert not handoff['nodes'][0]['writing_notes']
+        assert [note['text'] for node in handoff['nodes'] for note in node['writing_notes']] == ['必须提供培训安排。']
 
 
 @pytest.mark.parametrize('second', ['条款可用', '无'])
@@ -187,7 +216,7 @@ def test_scope_is_applied_atomically_and_rename_preserves_node_identity(tmp_path
     assert old['nodes'][0]['node_id'] == new['nodes'][0]['node_id']
     assert len(state['scope_actions']) == 1
     assert any(entry['path'] == ['资格证明'] for batch in state['directory_cleanup']
-               if batch['stage'] == 'G02' for entry in batch['removals'])
+               if batch['stage'] == 'A' for entry in batch['removals'])
     material = next(q for q in client.requests if q['_task_type'] == 'G03')['messages'][-1]['content']
     assert all(x in material for x in ('总体方案', '原有格式编制依据'))
     requested = material.split('原有格式编制依据', 1)[0]
@@ -318,7 +347,7 @@ def test_long_analysis_is_split_while_every_request_retains_whole_directory(tmp_
         runner.history = DirectoryHistory(runner.repository, runner.artifacts)
         runner.tree_decisions = []
         runner.state = {'organized': {'A': []}}
-        runner.source_cache = {'B': []}
+        runner.source_cache = {'A': [], 'B': []}
         directory = '技术部分\n' + '\n'.join('  既有主题' + str(i) for i in range(40))
         analysis = '\n'.join('应分析对象条件' + str(i) for i in range(20))
         initial = runner.adopt(runner.adaptive.save(directory, []), 'technical', allow_flat=True)
@@ -353,10 +382,14 @@ def test_directory_keeps_preview_until_g08_approval_then_attaches_to_scored_obje
     assert preview['state']['dimension_status'] == 'pending_prompt_approval'
     assert 'G08' not in [r['_task_type'] for r in fake.requests]
     assert '本次资料：\n位置 1：实施方案' in preview['state']['dimension_decisions'][0]['preview'][-1]['content']
+    body = {r['_task_type']: r['messages'][-1]['content'] for r in fake.requests}
+    assert '实施方案\n  方案完整性' in body['G02']
+    assert '## 实施方案\n### 方案完整性' in body['G06-B']
+    assert '  实施方案\n    方案完整性' in preview['state']['expanded']['text']
     monkeypatch.setattr(stage4_dimensions, 'approved', lambda: True)
     enabled, fake = asyncio.run(execute(tmp_path / 'enabled', 'directory', replies=replies))
     assert enabled['state']['dimension_status'] == 'processed' and enabled['stage4_completed']
-    assert enabled['state']['draft']['text'].count('方案完整性') == 0
+    assert enabled['state']['draft']['text'].count('方案完整性') == 1
     assert enabled['draft_text'].count('方案完整性') == 1
     written = export_result(enabled, tmp_path / 'output')
     assert '方案完整性' in (tmp_path / 'output/directory.txt').read_text()
@@ -441,7 +474,7 @@ def test_next_framework_and_b_batch_receive_the_cleaned_directory(tmp_path, monk
 
     monkeypatch.setattr(OverallRunner, 'analyze', analyze_twice)
     replies = {**RESPONSES, 'N01-B': [original.elements[1].text], 'G01': ['# 项目团队\n# 封面格式'],
-               'G02': ['# 技术部分\n## 总体方案\n## 项目团队\n# 基本目录文件\n## 封面'],
+               'G02': ['B01：并列'],
                'G06-B': ['# 总体方案\n# 项目团队\n## 人员名单\n## 资格证书\n### 证书编号',
                          '# 总体方案\n# 项目团队\n## 职责分工\n### 资格证书']}
     result, fake = asyncio.run(execute(tmp_path, 'expanded', replies=replies))
@@ -453,7 +486,7 @@ def test_next_framework_and_b_batch_receive_the_cleaned_directory(tmp_path, monk
     assert '资格证书' not in b_inputs[1] and '人员名单' not in b_inputs[1]
     assert '职责分工' in result['draft_text'] and '资格证书' not in result['draft_text']
     req, = result['state']['retained_material_requirements']
-    assert req['path'] == ['项目团队'] and req['text'] == original.elements[1].text
+    assert req['path'] == ['技术部分', '项目团队'] and req['text'] == original.elements[1].text
     assert set(req['proofs']) == {'资格证书', '人员名单'}
 
 

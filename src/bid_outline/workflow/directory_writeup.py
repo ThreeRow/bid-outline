@@ -7,6 +7,7 @@ from bid_outline.model.budget import BudgetExceeded, TaskExecutionError
 from bid_outline.model.executor import OutputTruncated
 from bid_outline.model.text_tasks import TextMaterial, WRITEUP_TASK
 from .directory_cleanup import role
+from .deviation_forms import table_key
 from . import writeup_source
 
 
@@ -72,9 +73,11 @@ async def write(runner, baseline):
     version = baseline['directory_version_artifact_id']
     nodes = prepared_nodes(runner.artifacts.get(version)['nodes'])
     outline = markdown_writeup.headings(nodes)
-    fixed_markdown = markdown_writeup.render(outline)
-    markdown_supported = max(len(path) for path, _ in outline) <= 6
-    protected, protected_paths = protected_nodes(outline)
+    visible = [(path, node) for path, node in outline if not any(table_key(title) for title in path)]
+    fixed_markdown = markdown_writeup.render(visible)
+    markdown_supported = max((len(path) for path, _ in visible), default=0) <= 6
+    protected, _ = protected_nodes(outline)
+    visible_protected, protected_paths = protected_nodes(visible)
     units = writeup_source.located_units(document, runner.extraction.selected, document_id)
     requirements = runner.state.get('retained_material_requirements', [])
     paths_by_id = {node['node_id']: path for path, node in outline}
@@ -105,7 +108,7 @@ async def write(runner, baseline):
     blocked, blocked_status = None, 'oversize'
     if not markdown_supported:
         blocked = '固定目录超过标准 Markdown 的六级标题范围'
-    elif units and len(protected) == len(outline):
+    elif units and len(visible_protected) == len(visible):
         blocked, blocked_status = '固定目录中没有可补写的技术章节', 'unplaced'
     elif units and (body_allowance <= 0 or not runner.fits(WRITEUP_TASK, material(''))):
         blocked = '任务说明、完整目录和输出预留已用尽请求窗口'
@@ -138,7 +141,7 @@ async def write(runner, baseline):
         except TaskExecutionError as error:
             status = 'truncated' if isinstance(error, OutputTruncated) else 'oversize' if isinstance(error, BudgetExceeded) else 'failed'
             return {**record, 'status': status, 'reason': str(error)}, {}, []
-        notes, diagnostics = markdown_writeup.parse(reply['text'], outline, protected)
+        notes, diagnostics = markdown_writeup.parse(reply['text'], visible, visible_protected)
         status = 'partial' if diagnostics and notes else 'unresolved' if diagnostics else 'written' if notes else 'blank'
         return {**record, 'status': status, 'reply_artifact_id': reply['artifact_id'],
                 'task_id': reply['task_id'], 'node_ids': list(notes)}, notes, diagnostics

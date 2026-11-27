@@ -13,10 +13,31 @@ LIMIT = re.compile(r'\d+(?:\.\d+)?\s*(?:个工作日|工作日|小时|分钟|秒
 CONDITION = re.compile(r'(?:^|[。；\n])\s*((?:仅|只|限于)[^。；，：:\n]{2,28})[：:]')
 
 
+def score_continuation(previous, header, ref):
+    """Recover a split scoring row when the next table starts with its tail."""
+    first = [cell.strip() for cell in header['text'].split('|')]
+    last = [cell.strip() for cell in previous['text'].split('|')]
+    if (len(first) < 3 or len(last) < 2 or any(first[:-2]) or
+            last[-1].endswith(('。', '；', '！', '？', '.')) or re.search(r'\d\s*分$', last[-1]) or
+            not re.search(r'优秀|良好|优评审标准|[得计]\s*\d+(?:-\d+)?\s*分', first[-1])):
+        return
+    if first[-2] and (not re.fullmatch(r'[^。\n]{1,24}[（(]\s*\d+\s*分[）)]', first[-2]) or
+                      last[-2].endswith(('）', ')'))):
+        return
+    # Preserve the original row for other B consumers and record both references.
+    last[-2] += first[-2]
+    last[-1] += first[-1]
+    previous['_score_continuation'] = {
+        'text': ' | '.join(last),
+        'source': {**ref, 'row': header.get('row'), 'cell_ids': header.get('cell_ids', [])},
+    }
+
+
 def source_units(document, selected, document_id, category, *, whole_tables=False):
     ranges = {eid: r['range_id'] for r in selected if r['category'] == category for eid in r.get('element_ids', [])}
     records = []
     lead = None
+    last_table = None
     for e in sorted(document.elements, key=lambda element: element.order):
         if e.element_id not in ranges:
             lead = None
@@ -30,8 +51,13 @@ def source_units(document, selected, document_id, category, *, whole_tables=Fals
         shared_sources = [lead['source']] if lead else []
         rows = e.metadata.get('table_rows') if category != 'A' and not whole_tables else None
         if rows and all(isinstance(row.get('text'), str) for row in rows):
-            headers = list(dict.fromkeys(row['text'] for row in rows if row.get('header') and row['text'].strip()))
-            header_sources = [row.get('cell_ids', []) for row in rows if row.get('header')]
+            if (category == 'B' and last_table and last_table[0] + 1 == e.order and last_table[1] == scope
+                    and rows[0].get('header')):
+                score_continuation(last_table[2], rows[0], ref)
+            header_rows = [row for row in rows if row.get('header')]
+            headers = list(dict.fromkeys(row['text'] for row in header_rows if row['text'].strip()))
+            header_sources = [row.get('cell_ids', []) for row in header_rows]
+            last_table = None
             for row in rows:
                 if row.get('header') or not row['text'].strip():
                     continue
@@ -40,6 +66,8 @@ def source_units(document, selected, document_id, category, *, whole_tables=Fals
                     'source': {**ref, 'row': row.get('row'), 'cell_ids': row.get('cell_ids', []),
                                'inherited_cell_ids': row.get('inherited_cell_ids', []), 'header_cell_ids': header_sources},
                     'context_sources': shared_sources})
+                if category == 'B':
+                    last_table = (e.order, scope, records[-1])
         elif e.text.strip():
             records.append({'text': e.text, 'context': shared, 'source': ref, 'context_sources': shared_sources})
             # Preserve an explicitly linked following exception as context of
@@ -109,7 +137,8 @@ def score_objects(record):
     """Accept explicit object cells or a labeled paragraph, not arbitrary mentions."""
     text = record['text']
     pieces = [p.strip() for p in text.split('|')]
-    pattern = r'(?:根据.{0,20}?(?:提供的|提交的)|供应商(?:应|须)?提供)([^，。；：:|\n]{2,35}?方案)(?=进行|[,，。；：:、]|\s|$)'
+    pattern = (r'(?:根据.{0,20}?(?:提供的|提交的)|(?:投标人|供应商)(?:应|须)?提供)\s*'
+               r'([^，。；：:|（(\n]{2,35}?(?:方案|计划))(?=进行|[（(,，。；：:、]|\s|$)')
     explicit = []
     for part in pieces:
         label = re.match(r'^(?:\d+(?:\.\d+)*[.、\s]+)?([^。；，：:\n]{2,35})[：:]', part)
@@ -123,6 +152,31 @@ def score_objects(record):
     # One explicit object can be expressed as a short scoring label and a
     # slightly longer prose label; retain both for unique linkage.
     return list(dict.fromkeys([*labels, *prose]))
+
+
+def omitted_score_rows(text, records):
+    """Recover clear scored writing or organization topics from their full source rows."""
+    present = normalized(text)
+    result = []
+    for record in records:
+        raw = record['text']
+        context = normalized(' '.join(record.get('context', ())))
+        if re.search(r'商务(?:评分|部分|分)|价格(?:评分|部分|分)', context):
+            continue
+        if not (re.search(r'\|\s*[1-9]\d*(?:\.\d+)?\s*\|?\s*$', raw) or
+                re.search(r'(?:得|计|最高)\s*[1-9]\d*(?:\.\d+)?\s*分', raw)):
+            continue
+        subjects = [name for name in score_objects(record) if re.fullmatch(
+            r'[^|\n，。；（）()]{0,36}(?:方案|计划|现场演示|项目团队|团队配置|人员配置)', name)]
+        if not subjects or any(label_key(subject) in present for subject in subjects):
+            continue
+        if any(re.fullmatch(r'(?:商务|报价|价格|资格).*', subject) for subject in subjects):
+            continue
+        normalized_row = normalized(raw)
+        if normalized_row not in present:
+            result.append(record)
+            present += normalized_row
+    return result
 
 
 def proof_requirements(roots, records, correspondences=()):

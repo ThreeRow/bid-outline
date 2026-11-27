@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from bid_outline.model.directory_labels import label_key, normalized, semantic_key, without_attachment_reference
 from bid_outline.model.text_directory import paths, render
-from .directory_cleanup import NUMBERED, role
+from .directory_cleanup import DIVISION, NUMBERED, role
 from .stage4_evidence import LIMIT
 
 
@@ -45,6 +45,13 @@ def merge_whole(previous, candidate, *, correspondences=(), proofs=(), condition
             if counts[sig] > 1 or len(same) > 1:
                 pending.append({'path': path, 'reason': '同级栏目无法唯一对接'})
                 continue
+            if not same and not parent:
+                divisions = [node for node in group if DIVISION.fullmatch(label_key(node.title)) and
+                             sum(semantic_key(child.title) == sig for child in node.children) == 1]
+                if len(divisions) == 1:
+                    division, = divisions
+                    walk(division.children, [incoming], (division.title,), candidate_parent)
+                    continue
             if same:
                 target = same[0]
                 owners = proof_owners[label]

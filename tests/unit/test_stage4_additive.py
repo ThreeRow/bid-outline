@@ -1,8 +1,19 @@
+import json
+
+import pytest
+
+from bid_outline.domain import Document, DocumentElement, SourceRef
 from bid_outline.model.directory_labels import fields
 from bid_outline.model.text_directory import parse, paths, render
-from bid_outline.workflow.framework_support import bound_formats, clean_scope, excluded_scope_paths, format_basis, repair_format
-from bid_outline.workflow.stage4_dimensions import apply_choices, material, targets
-from bid_outline.workflow.stage4_evidence import anchored_records, conditional_limits, missing_proofs, proof_requirements, supplement
+from bid_outline.workflow import deviation_forms, framework_fusion, stage4_dimensions
+from bid_outline.workflow.framework_support import (
+    bound_formats, clean_scope, excluded_scope_paths, format_basis, repair_format,
+    restore_annex_positions, restore_numbered_peers,
+)
+from bid_outline.workflow.stage4_dimensions import add_source_dimensions, apply_choices, material, offered, targets
+from bid_outline.workflow.stage4_evidence import (
+    anchored_records, conditional_limits, missing_proofs, proof_requirements, source_units, supplement,
+)
 from bid_outline.workflow.whole_adoption import merge_whole
 
 
@@ -13,6 +24,69 @@ def nodes(text):
 
 def source(text, section=(), ident='source', context=()):
     return {'text': text, 'context': list(context), 'source': {'element_ids': [ident], 'section_path': list(section)}}
+
+
+def test_g02_assembles_independent_relations_and_keeps_failed_branches():
+    a = nodes('# 技术方案\n# 项目实施\n# 服务需求响应表')
+    b = nodes('# 解决方案\n## 架构\n# 部署计划\n## 环境\n# 售后服务\n## 响应流程\n# 项目培训')
+    branches = [(f'B{i:02d}', node, f'source-{i}', '') for i, node in enumerate(b, 1)]
+    targets = framework_fusion.recipients(a, [])
+    assert set(targets) == {'A01', 'A02'}
+    decisions, invalid = framework_fusion.relation_rows(
+        'B01：合并：A01\nB02：挂接：A02\nB04：挂接：A03\nB99：并列', branches, targets)
+    records = framework_fusion.assemble(a, targets, branches, decisions)
+    assert invalid == ['B99：并列']
+    assert [record['action'] for record in records] == ['合并', '挂接', '并列', '并列']
+    assert all(record.get('reason') for record in records[2:])
+    assert render(a) == ('技术方案\n  架构\n项目实施\n  部署计划\n    环境\n服务需求响应表\n'
+                         '售后服务\n  响应流程\n项目培训')
+
+
+def test_g02_does_not_erase_distinct_scoring_topics_by_merging_them_into_one_title():
+    a = nodes('# 服务承诺\n# 技术方案')
+    b = nodes('# 需求理解\n# 项目培训\n# 售后服务')
+    branches = [(f'B{i:02d}', node, 'source', '') for i, node in enumerate(b, 1)]
+    targets = framework_fusion.recipients(a, [])
+    decisions, _ = framework_fusion.relation_rows(
+        'B01：合并：A02\nB02：合并：A02\nB03：合并：A01', branches, targets)
+    records = framework_fusion.assemble(a, targets, branches, decisions)
+    assert [record['action'] for record in records] == ['并列'] * 3
+    assert render(a) == '服务承诺\n技术方案\n需求理解\n项目培训\n售后服务'
+
+
+def test_a_numbered_source_keeps_siblings_even_if_markdown_is_valid():
+    section = ['第六章 投标文件格式']
+    formats = [source(title, section, str(i)) for i, title in enumerate((
+        '十三、技术要求响应及偏离表（格式附后）', '十四、商务要求响应及偏离表（格式附后）',
+        '十五、开标一览表（格式附后）', '十六、技术方案、服务承诺、培训承诺等'))]
+    candidate = nodes('# 十三、技术要求响应及偏离表\n## 十四、商务要求响应及偏离表\n'
+                      '### 十五、开标一览表\n#### 十六、技术方案、服务承诺、培训承诺等')
+    assert restore_numbered_peers(candidate, formats)
+    assert len(candidate) == 4 and all(not node.children for node in candidate)
+
+
+def test_source_annex_templates_remain_peers_and_proof_only_annex_is_not_restored():
+    section = ['第六章 附件']
+    raw = [source(text, section, str(i)) for i, text in enumerate((
+        '附件10：《技术需求书》要求提供的证明材料', '附件11：技术方案', '附件12：项目团队人员',
+        '注：须随表提供证件。附件13：售后服务与培训方案', '附件14：增值服务'))]
+    candidate = nodes('# 附件11：技术方案\n## 售后服务与培训方案\n## 附件14：增值服务')
+    assert restore_annex_positions(candidate, raw)
+    assert render(candidate) == '附件11：技术方案\n附件12：项目团队人员\n附件13：售后服务与培训方案\n附件14：增值服务'
+
+
+def test_deviation_forms_take_the_literal_template_and_preserve_misplaced_branches():
+    original = [source('3.技术要求响应及偏离表（格式见附件3）', ['投标文件格式', '基本目录']),
+                source('技术要求响应及偏离表、商务要求响应及偏离表', ['投标文件的编制']),
+                source('附件3 技术要求响应及偏离表', ['投标文件格式']),
+                source('5.可选技术偏离表（如有）', ['投标文件格式'])]
+    forms = deviation_forms.registered_forms(original)
+    candidate = nodes('# 技术要求响应及偏离表\n## 备注\n## 部署方案\n# 可选技术偏离表（如有）\n'
+                      '# 非★号条款偏离表\n# 技术培训')
+    repaired, removed = deviation_forms.reconcile(candidate, forms, restore_missing=True)
+    assert len(removed) == 3
+    assert render(repaired) == '附件3 技术要求响应及偏离表\n部署方案\n技术培训'
+    assert render(deviation_forms.visible_roots(repaired)) == '部署方案\n技术培训'
 
 
 def test_title_metadata_retains_optionality_and_scoring_notes():
@@ -147,3 +221,115 @@ def test_dimensions_use_scored_child_and_suppress_bare_label_and_objective_deduc
     assert not apply_choices('无\n1：completeness', group)[0]
     changes, rejected = apply_choices('1：targetedness\n1：completeness\n2：completeness', group)
     assert [r['code'] for r in changes] == ['completeness'] and len(rejected) == 1
+
+
+def test_b_dimensions_keep_axes_with_their_objects_and_reuse_existing_subchapters():
+    roots = nodes('# 总体技术方案\n## 需求分析\n### 需求理解准确性\n## 工具功能方案\n'
+                  '### 界面美观度\n### 系统对接与权限管理\n#### 接口设计标准')
+    rows = [
+        source('总体技术方案：根据需求分析的准确性和阐述深度进行评审，从方案的合规性进行评审。'),
+        source('3 | 工具功能方案 | 从界面的美观性、易用性，接口的标准规范性进行评审。'
+               '\n优评审标准：知识库、规则库配置灵活。操作流程简洁直观。 | 5'),
+    ]
+    added = add_source_dimensions(roots, rows)
+    assert {(change['code'], change['path']) for change in added} == {
+        ('depth', ('总体技术方案', '需求分析', '分析深度')),
+        ('compliance', ('总体技术方案', '方案合规性')),
+        ('usability', ('总体技术方案', '工具功能方案', '界面易用性')),
+        ('flexibility', ('总体技术方案', '工具功能方案', '知识库与规则库配置灵活性')),
+    }
+    groups = [(i, path, target) for i, (path, target) in enumerate(targets(roots, rows).items(), 1)]
+    reply = '\n'.join(f'{i}：{code}' for i, _, target in groups for code in target['codes'])
+    assert apply_choices(reply, groups) == ([], [])
+
+
+def test_scored_quality_keeps_separate_axes_and_excludes_thresholds_and_material():
+    roots = nodes('# 质量及进度保障措施\n# 应急处置方案\n## 响应时间\n# 服务方案\n## 方案实操性')
+    rows = [
+        source('质量及进度保障措施：对措施的科学性、合理性、可度量性进行评价。'),
+        source('应急处置方案：综合评分：应急措施科学合理，服务响应较及时，并须提供应急保障证明材料，'
+               '响应时间≤2小时；服务响应时间滞后得2分。'),
+        source('服务方案：服务与需求的契合度、可执行性、可落地性进行评审。'),
+    ]
+    added = add_source_dimensions(roots, rows)
+    titles = {change['path'] for change in added}
+    assert titles == {
+        ('质量及进度保障措施', '方案科学性'), ('质量及进度保障措施', '方案合理性'),
+        ('质量及进度保障措施', '措施可度量性'), ('应急处置方案', '科学合理性'),
+        ('应急处置方案', '响应及时性'), ('服务方案', '方案针对性'),
+    }
+    assert not offered(source('技术指标评审：审查点覆盖率达到100%，审查点准确率达到95%及以上，'
+                              '系统界面操作平均响应时间≤2秒，接口须符合国家标准，并提供压力测试报告。'))
+    assert not offered(source('数据安全保障方案：包含但不限于数据运营、数据准确性、安全性保障措施，'
+                              '进行综合评分。'))
+    assert not offered(source('需求分析：产品计量检定准确性达到一级得5分。'))
+
+
+def test_new_dimension_is_loaded_from_config_for_g01_and_g08(tmp_path, monkeypatch):
+    catalog = tmp_path / 'dimensions.json'
+    catalog.write_text(json.dumps({
+        'subjects': {'运维记录': '运维记录|操作日志'},
+        'dimensions': {'traceability_2': {
+            'title': '可追溯性',
+            'pattern': '可追溯性|追踪能力',
+            'aliases': ['记录溯源'],
+            'subjects': ['运维记录'],
+            'requires_subject': True,
+        }},
+    }, ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setattr(stage4_dimensions, 'RULES', stage4_dimensions.load_catalog(catalog))
+
+    record = source('运维方案：从运维记录的追踪能力进行评审。')
+    assert offered(record) == {'traceability_2': '可追溯性'}
+    assert not offered(source('运维方案：从追踪能力进行评审。'))
+    assert not offered(source('运维方案：从运维记录的记录溯源进行评审。'))
+
+    roots = nodes('# 运维方案\n## 操作日志')
+    added, = add_source_dimensions(roots, [record])
+    assert added['path'] == ('运维方案', '操作日志', '运维记录可追溯性')
+    assert added['code'] == 'traceability_2'
+
+    roots = nodes('# 运维方案\n## 操作日志')
+    entries = [(1, path, target) for path, target in targets(roots, [record]).items()]
+    assert 'traceability_2=运维记录可追溯性' in material(entries)
+    assert apply_choices('1：traceability_2', entries) == ([added], [])
+    assert apply_choices('1：traceability_2', entries) == ([], [])
+
+    roots = nodes('# 运维方案\n## 操作日志\n### 记录溯源')
+    assert not add_source_dimensions(roots, [record])
+
+
+def test_dimension_config_reports_undefined_subject(tmp_path):
+    catalog = tmp_path / 'dimensions.json'
+    catalog.write_text(json.dumps({
+        'dimensions': {'traceability': {'title': '可追溯性', 'pattern': '可追溯性', 'subjects': ['运维记录']}},
+    }), encoding='utf-8')
+    with pytest.raises(ValueError, match=r'维度 traceability 引用了未定义的评审对象'):
+        stage4_dimensions.load_catalog(catalog)
+
+
+def test_b_dimension_reunites_scored_row_across_selected_tables():
+    def table(element_id, order, rows):
+        return DocumentElement(element_id=element_id, kind='table', order=order, text='',
+                               section_path=['技术评审'], source_ref=SourceRef(document_id='doc'),
+                               metadata={'table_rows': rows})
+
+    first = '质量及进 | 根据投标人提供的项目实施方案（含计划、'
+    document = Document(document_id='doc', source_hash='hash', reader_name='fixture', elements=[
+        table('page1', 0, [{'row': 8, 'text': first, 'cell_ids': ['c8']}]),
+        table('page2', 1, [
+            {'row': 0, 'header': True, 'cell_ids': ['c1'],
+             'text': ' |  | 度保障措施（5 分） | 管理），对其质量与进度保障措施的科学性、合理性、'
+                     '可度量性进行评价：\n1.优秀。项目计划详尽，得5分。'},
+            {'row': 1, 'text': '售后服务方案 | 按服务内容完整性进行评审。', 'cell_ids': ['c2']},
+        ]),
+    ])
+    selected = [{'category': 'B', 'range_id': 'r1', 'element_ids': ['page1', 'page2']}]
+    records = source_units(document, selected, 'artifact', 'B')
+    assert records[0]['text'] == first
+    roots = nodes('# 质量及进度保障措施\n# 售后服务方案')
+    additions = add_source_dimensions(roots, records)
+    assert {change['code'] for change in additions} == {'scientificity', 'rationality', 'measurability', 'completeness'}
+    science = next(change for change in additions if change['code'] == 'scientificity')
+    assert science['path'][0] == '质量及进度保障措施'
+    assert [(ref['element_ids'], ref['row']) for ref in science['evidence']] == [(['page1'], 8), (['page2'], 0)]

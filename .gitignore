@@ -25,6 +25,7 @@ venv/
 
 # Runtime output stays on disk, outside version control
 /runs/
+/runs2/
 /logs/
 /reviews/
 /test_inputs/
@@ -35,12 +36,14 @@ venv/
 /docs/prompt_review/*
 !/docs/prompt_review/stage4_final_scope.md
 !/docs/prompt_review/markdown_node_writeup.md
+!/docs/prompt_review/ab_directory_free_route.md
 !/docs/25_规则与模型协同提取实现计划.md
 !/docs/26_模型服务调用说明.md
 !/docs/27_Prompt设计原则与示例.md
 !/docs/28_目录分层优化与全阶段长度感知实施计划.md
 !/docs/43_Markdown目录补写与Expand对接实施.md
 !/docs/44_目录筛选清理与合并讨论.md
+!/docs/47_AB自由编排新路线设计与交接.md
 !/docs/历史运行与证据索引.md
 *.log
 *.sqlite3
