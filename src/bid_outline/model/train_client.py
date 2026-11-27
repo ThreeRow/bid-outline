@@ -85,7 +85,7 @@ class TrainModelClient:
 
     async def generate_audited(self, request, audit, ticket=None):
         if (getattr(self, 'batcher', None) is not None and ticket is None
-                and self.config.protocol_for(request['_task_type']) == 'text-v1'):
+                and (request.get('_output_protocol') or self.config.protocol_for(request['_task_type'])) == 'text-v1'):
             return await self.batcher.generate(request, audit)
         if ticket is None:
             payload = self.wire_request(request)

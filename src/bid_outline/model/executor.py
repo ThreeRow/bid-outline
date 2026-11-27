@@ -1,6 +1,7 @@
 """Single audited execution gateway for all generation tasks."""
 import asyncio
-from dataclasses import asdict
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -15,7 +16,7 @@ from .audit_io import AuditIO
 from .budget import BudgetExceeded, TokenBudget, TaskExecutionError
 from .client import ModelClientError, ModelResponse
 from .parsers import ParseError, parse_output, retry_guidance, close_complete_final_record
-from .task_specs import get_spec, render_task
+from .task_specs import TaskSpec, get_spec, render_task
 from .references import prepare_inputs, prepare_call_inputs, restore_output, render_readable_view, render_view
 from .compact_protocol import normalize_compact, compact_retry_guidance, VERSION as PROTOCOL_VERSION
 
@@ -40,11 +41,21 @@ def write_once(path: Path, value, *, text: bool = False) -> None:
         os.fsync(handle.fileno())
 
 
+@dataclass(frozen=True)
+class TextTask:
+    """An opt-in text task owned by the caller's workflow."""
+
+    stage: str
+    render: Callable
+    version: str
+
+
 class ModelExecutor:
     """Serialize task adoption and enforce shared audited model-call limits."""
 
-    def __init__(self, config, client, repository, artifacts):
+    def __init__(self, config, client, repository, artifacts, *, text_tasks=None):
         self.config, self.client = config, client
+        self.text_tasks = dict(text_tasks or {})
         if hasattr(client, 'enable_batching'):
             client.enable_batching(repository.run_dir)
         self.repository, self.artifacts = repository, artifacts
@@ -151,9 +162,15 @@ class ModelExecutor:
             # Updates arriving during await remain dirty for the next flush.
             self.navigation_published = generation
 
-    def _parse(self, task_type, response, inputs):
+    def _parse(self, task_type, response, inputs, *, local_text=False):
         if response.finish_reason != 'stop':
             raise OutputTruncated(f'unusable finish_reason: {response.finish_reason}')
+        if local_text:
+            text = response.content
+            if not isinstance(text, str) or not text.strip():
+                raise TaskExecutionError('empty text response')
+            return {'text': text, 'no_content': text.strip() == '无',
+                    'fields': {}, 'records': {}, 'supplements': []}
         if self.config.protocol_for(task_type) == 'text-v1':
             if not isinstance(response.content, str) or not response.content.strip():
                 raise TaskExecutionError('empty text response')
@@ -204,12 +221,19 @@ class ModelExecutor:
         return parsed
 
     async def _execute(self, task_type, inputs, task_id, dependencies):
-        spec = get_spec(task_type)
+        local_task = self.text_tasks.get(task_type)
         inputs = prepare_call_inputs(inputs)
         aliases = inputs.get('id_aliases', {})
-        messages = render_task(task_type, inputs, view_version=self.config.prompt_view,
-                               protocol=self.config.prompt_protocol, directory_protocol=self.config.directory_protocol,
-                               provider=self.config.provider)
+        if local_task:
+            spec = TaskSpec(task_type, version=local_task.version, parser_version='plain-text-1')
+            messages = local_task.render(task_type, inputs, provider=self.config.provider)
+            protocol = 'text-v1'
+        else:
+            spec = get_spec(task_type)
+            messages = render_task(task_type, inputs, view_version=self.config.prompt_view,
+                                   protocol=self.config.prompt_protocol, directory_protocol=self.config.directory_protocol,
+                                   provider=self.config.provider)
+            protocol = self.config.protocol_for(task_type)
         material_view = inputs.get('material_view')
         render_component = render_readable_view if self.config.prompt_view == 'readable-v1' else render_view
         material_counts = ({name: self.budget.text_tokens(
@@ -220,7 +244,7 @@ class ModelExecutor:
         fingerprint_data = dict(task_type=task_type, inputs={k: v for k, v in inputs.items() if k not in ('display_name', 'trigger_stage')}, dependencies=dependencies,
             dependency_hashes=dependency_hashes,
             template_version=spec.version, parser_version=spec.parser_version, business_rules_version='01-05-v1',
-            output_protocol=self.config.protocol_for(task_type), protocol_version=PROTOCOL_VERSION,
+            output_protocol=protocol, protocol_version=PROTOCOL_VERSION,
             config=self.config.model_dump(mode='json', exclude={'stop_after'}), rendered_messages=messages, executor_version='1.9.1')
         fingerprint = hashlib.sha256(json.dumps(fingerprint_data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         prior = self.repository.get_task(task_id)
@@ -239,7 +263,7 @@ class ModelExecutor:
             if response_path.exists():
                 response = ModelResponse(**json.loads(response_path.read_text(encoding='utf-8')))
                 try:
-                    parsed = self._parse(task_type, response, inputs)
+                    parsed = self._parse(task_type, response, inputs, local_text=bool(local_task))
                 except ParseError:
                     continue
                 except OutputTruncated as exc:
@@ -327,11 +351,11 @@ class ModelExecutor:
                 raise CallLimitExceeded('task or run total call limit reached')
             attempt_messages = list(messages)
             if correction:
-                if self.config.protocol_for(task_type) == 'markdown-v1':
+                if protocol == 'markdown-v1':
                     from .markdown_directory import retry_guidance as markdown_retry
                     feedback = markdown_retry(correction[1])
                 else:
-                    guidance = compact_retry_guidance if self.config.protocol_for(task_type) == 'compact-v1' else retry_guidance
+                    guidance = compact_retry_guidance if protocol == 'compact-v1' else retry_guidance
                     feedback = guidance(task_type, correction[1])
                 attempt_messages.append({'role': 'user', 'content': feedback})
             # A retry's feedback is part of the actual input budget too.
@@ -340,14 +364,21 @@ class ModelExecutor:
             budget['material_sections_text_tokens_nonadditive'] = material_counts
             # Atomic reservation: no await between checking and consuming quota.
             self.reserved_calls += 1
-            parent_stage = inputs.get('trigger_stage', stage(task_type)) if task_type in ('P06','P19') else stage(task_type)
+            if local_task:
+                parent_stage = local_task.stage
+            else:
+                parent_stage = inputs.get('trigger_stage', stage(task_type)) if task_type in ('P06','P19') else stage(task_type)
             number = self.stage_numbers.get(parent_stage, 0) + 1
             self.stage_numbers[parent_stage] = number
-            call_id, display_name = await self.io.run(new_call_path, self.calls_dir, task_type, inputs, task_count + 1, number)
+            path_options = {'parent_stage': parent_stage} if local_task else {}
+            call_id, display_name = await self.io.run(new_call_path, self.calls_dir, task_type, inputs,
+                                                       task_count + 1, number, **path_options)
             directory = self.calls_dir / call_id
             request = dict(self.config.extra_body, model=self.config.model, messages=attempt_messages,
                 max_tokens=max_tokens, temperature=self.config.temperature, stream=False,
                 _task_type=task_type, _task_id=task_id, _fingerprint=fingerprint)
+            if local_task:
+                request['_output_protocol'] = protocol
             thinking = self.config.thinking_for(task_type)
             if self.config.provider == 'openai' and thinking is not None:
                 request['chat_template_kwargs'] = {
@@ -356,7 +387,7 @@ class ModelExecutor:
                 task_type=task_type, attempt_no=task_count + 1, reason=reason, fingerprint=fingerprint,
                 template_version=spec.version, parser_version=spec.parser_version, model=self.config.model,
                 provider=self.config.provider,
-                output_protocol=self.config.protocol_for(task_type), protocol_version=PROTOCOL_VERSION,
+                output_protocol=protocol, protocol_version=PROTOCOL_VERSION,
                 enable_thinking=thinking,
                 base_url=self.config.base_url, started_at=utcnow(), budget=budget, adopted=False,
                 adoption_authority='task.accepted_artifact_id', usage={}, finish_reason=None,
@@ -386,7 +417,7 @@ class ModelExecutor:
                 wire = {'response_id': train_ticket['response_id']} if train_ticket else self.client.wire_request(request)
                 meta['request_path'] = '/api/v2/get_resp_data' if train_ticket else '/api/v2/chat_train'
                 meta['request_origin'] = 'train_poll_resume' if train_ticket else 'train_submission'
-                if getattr(self.client, 'batcher', None) is not None and self.config.protocol_for(task_type) == 'text-v1':
+                if getattr(self.client, 'batcher', None) is not None and protocol == 'text-v1':
                     # Actual merged HTTP payload is written once at the shared
                     # batch boundary; this file describes only the task member.
                     wire = {'logical_member': wire,
@@ -439,7 +470,7 @@ class ModelExecutor:
                     self.stats['calls'] -= 1
                     self.stats['reused_responses'] = self.stats.get('reused_responses', 0) + 1
                     await self._runtime('response_reused')
-                parsed = self._parse(task_type, response, inputs)
+                parsed = self._parse(task_type, response, inputs, local_text=bool(local_task))
                 if parsed.get('format_repairs'):
                     await self._write(directory / 'format_repairs.json', parsed['format_repairs'])
                 await self._write(directory / 'parsed.json', parsed)

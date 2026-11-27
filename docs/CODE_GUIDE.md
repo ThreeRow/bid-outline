@@ -1,5 +1,20 @@
 # 代码导引：模块、文件与运行流转
 
+## A/B 自由编排首轮入口
+
+`ab-directory` 从已结束运行的 `organized` 检查点启动独立的 A/B 编排。可用 `--fake-responses` 提供按任务代号分组的历史答复进行离线回放。阶段目录 `stages/ab_directory/` 提供输入来源、采用记录、目录树和可读目录，模型原答与实际请求沿 `calls.md` 查看。 [实施前提示词审阅稿](prompt_review/ab_directory_free_route_implementation.md)
+
+```bash
+PYTHONPATH=src python -m bid_outline ab-directory \
+  --stage-input /path/to/organized/checkpoint.json \
+  --run /path/to/new-ab-run \
+  --config /path/to/config.json
+```
+
+新路线的编排、提示词装配和结构检查在 `workflow/ab_directory/`。当前 A/B 未确认到可写主干时，`C-DRAFT` 使用同一检查点中已采用的 C 整理结果起草初始树，结果记录保留上游缺口和采用来源。后续定稿规则见 [47 号交接](47_AB自由编排新路线设计与交接.md)。
+
+## 既有整体流程
+
 第 43 号路线在 `OverallRunner.draft` 接入。`prepare_c_directory` 先清理 B 展开后的目录，再按配置进入常规 G07-C 或固定树补写。`workflow/writeup_source.py` 负责原文和预算内分批，`workflow/directory_writeup.py` 执行批次并按源序回填，`model/markdown_writeup.py` 按固定树匹配标题和正文。启用方式和验收范围见 [43 号实施文档](43_Markdown目录补写与Expand对接实施.md)。
 
 整体流程仍采用 `overall-directory-2`，目录版本沿用 `DirectoryHistory`。常规目录在 `OverallRunner.directory` 继续做 G08 和呈现，补写路线从固定树直接生成本地 Markdown 和结构化交接材料。下文保留原阶段四基线和历史代码导引，阅读、组织及详细分析的原有职责仍适用。

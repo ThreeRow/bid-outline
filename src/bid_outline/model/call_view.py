@@ -26,13 +26,14 @@ def stage(task: str, scope: str = '') -> str:
     return '06_extension'
 
 
-def new_call_path(calls: Path, task: str, inputs: dict, attempt: int, number: int | None = None) -> tuple[str, str]:
-    parent = stage(task)
+def new_call_path(calls: Path, task: str, inputs: dict, attempt: int, number: int | None = None,
+                  *, parent_stage: str | None = None) -> tuple[str, str]:
+    parent = parent_stage or stage(task)
     # Auxiliary calls carry the triggering stage when supplied by the workflow.
     parent = inputs.get('trigger_stage', parent) if task in ('P06', 'P19') else parent
     folder = calls / parent
     folder.mkdir(parents=True, exist_ok=True)
-    label = inputs.get('display_name') or TASK_NAMES[task]
+    label = inputs.get('display_name') or TASK_NAMES.get(task, task)
     label = re.sub(r'[^\w\u4e00-\u9fff.-]+', '_', label).strip('._')[:48]
     number = number or len(list(folder.iterdir())) + 1
     while True:

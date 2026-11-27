@@ -92,6 +92,8 @@ async def execute(args) -> dict:
     directory = args.run.resolve()
     if args.command == "resume":
         manifest, _, _ = read_state(directory)
+        if manifest.get('flow_version', '').startswith('ab-directory-'):
+            raise ValueError('ab-directory uses a new run directory for each invocation')
         config = load_config(args.config) if args.config else AppConfig.model_validate(manifest["config_snapshot"])
     else:
         config = load_config(args.config)
@@ -125,6 +127,38 @@ async def execute(args) -> dict:
                     "semantic_quality": "not_evaluated", "simulation": bool(args.fake_responses)}
         finally:
             await runner.aclose()
+
+
+async def execute_ab_directory(args) -> dict:
+    from .storage import RunRepository
+    from .storage.stages import StageArchive
+    from .workflow.ab_directory.inputs import read_basis
+    from .workflow.ab_directory.runner import ABDirectoryRunner
+
+    directory = args.run.resolve()
+    loaded = StageArchive.read_input(args.stage_input)
+    basis = read_basis(loaded)
+    if directory.is_relative_to(Path(loaded['source_run'])):
+        raise ValueError('ab-directory requires a new run outside the source run')
+    config = load_config(args.config)
+    with run_lock(directory):
+        if any(entry.name != 'run.lock' for entry in directory.iterdir()):
+            raise ValueError('ab-directory requires an empty run directory')
+        repository = RunRepository(directory)
+        try:
+            client = make_client(config, args.fake_responses)
+            try:
+                runner = ABDirectoryRunner(directory, config, client, repository,
+                                           simulation=bool(args.fake_responses))
+            except BaseException:
+                await client.aclose()
+                raise
+            try:
+                return await runner.run(loaded, basis)
+            finally:
+                await runner.aclose()
+        finally:
+            repository.close()
 
 
 def doctor(args) -> dict:
@@ -182,6 +216,11 @@ def main(argv=None) -> int:
         command.add_argument("--fake-responses", type=Path, help="预设文本响应JSON；只验证流程，不证明语义质量")
         command.add_argument("--reuse-calls-from", type=Path, action="append", default=[],
                              help="显式复用指定旧运行中完全相同HTTP请求的成功响应；当前契约重新校验")
+    ab = sub.add_parser('ab-directory', help='从 organized 检查点独立生成 A/B 目录')
+    ab.add_argument('--stage-input', type=Path, required=True)
+    ab.add_argument('--run', type=Path, required=True)
+    ab.add_argument('--config', type=Path)
+    ab.add_argument('--fake-responses', type=Path, help='预设文本响应 JSON，用于离线检查')
     for name in ("status", "export"):
         command = sub.add_parser(name)
         command.add_argument("--run", type=Path, required=True)
@@ -191,6 +230,8 @@ def main(argv=None) -> int:
     try:
         if args.command in {"run", "resume"}:
             result = asyncio.run(execute(args))
+        elif args.command == 'ab-directory':
+            result = asyncio.run(execute_ab_directory(args))
         elif args.command == "doctor":
             result = doctor(args)
         else:
@@ -214,7 +255,8 @@ def main(argv=None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 2 if result.get("status") in {"incomplete", "completed_with_issues"} else (1 if result.get("status") == "failed" else 0)
     except KeyboardInterrupt:
-        print("已取消；可使用 resume 恢复。", file=sys.stderr)
+        print("已取消，留存记录可在运行目录查看。" if args.command == 'ab-directory'
+              else "已取消；可使用 resume 恢复。", file=sys.stderr)
         return 130
     except (ValueError, RuntimeError, OSError, sqlite3.Error, httpx.HTTPError, ExceptionGroup) as exc:
         import traceback

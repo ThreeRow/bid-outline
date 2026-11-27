@@ -117,6 +117,24 @@ class DirectoryHistory:
         tree = parse(text, **options)
         return self._commit(record, tree)
 
+    def submit_validated(self, stream, update_key, source_artifact_id, tree, *, expected_parent=None):
+        """Publish a tree validated under the calling workflow's own contract."""
+        if tree.status != 'parse' or not tree.roots:
+            raise ValueError('validated directory submission requires a non-empty accepted tree')
+        self.artifacts.envelope(source_artifact_id)
+        key = identity('du_', [stream, update_key])
+        signature = identity('input_', ['validated-tree', source_artifact_id, expected_parent,
+                                        render(tree.roots), tree.diagnostics])
+        if previous := self.update(key):
+            if previous['signature'] != signature:
+                raise ValueError('directory update identity reused with different inputs')
+            return self._publish(previous)
+        record = {'update_id': key, 'stream': stream, 'update_key': update_key,
+                  'source_artifact_id': source_artifact_id, 'expected_parent': expected_parent,
+                  'signature': signature, 'options': {}, 'renames': {},
+                  'repair_attempts': 0, 'semantic_quality': 'not_evaluated'}
+        return self._commit(record, tree)
+
     def _commit(self, record, tree):
         record['parse'] = {'status': tree.status, 'diagnostics': tree.diagnostics,
             'candidate_text': render(tree.roots), 'depth': tree.depth, 'wrapper': tree.wrapper}
