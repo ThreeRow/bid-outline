@@ -102,6 +102,8 @@ def title_notes(title):
 
 
 def display_label(node):
+    if 'ab_title' in node:
+        return node['ab_title']['display_title']
     if node.get('format_specified'):
         return node['title']
     if 'display_title' in node:

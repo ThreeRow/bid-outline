@@ -440,9 +440,10 @@ def versioned_actions(outline, actions):
     return list(edits.values()), pending
 
 
-def inspect(nodes, roots, sources, correspondences, judgments=None):
+def inspect(nodes, roots, sources, correspondences, judgments=None, *, classifications=None):
     """Return ID-based edits, focused candidates and unresolved decisions for one version."""
     judgments = judgments or {}
+    classifications = classifications or {}
     children, info, by_key = defaultdict(list), {}, defaultdict(list)
     for node in nodes:
         children[node['parent_id']].append(node)
@@ -535,6 +536,7 @@ def inspect(nodes, roots, sources, correspondences, judgments=None):
         for node in children[parent]:
             node_id, title = node['node_id'], node['title']
             entry = info[node_id]
+            classification = classifications.get(node_id)
             key = _purpose(title)
             protected = bool(entry['protected'] or entry['positive'])
             inside_form = entry['kind'] == 'form' or entry['form_child']
@@ -547,17 +549,19 @@ def inspect(nodes, roots, sources, correspondences, judgments=None):
                 protected = any('B 评分证明' in evidence for evidence in entry['positive']) or any(
                     any(role(NUMBERED.sub('', part)) == 'technical_container' and '商务' not in part
                         for part in record['path'][:-1]) for record in node.get('format_evidence', []))
-            admin = (ordinary_admin or explicit_admin or presentation) and not inside_form
+            admin = (ordinary_admin or explicit_admin or presentation or classification == 'admin') and not inside_form
             technical = entry['kind'] in {'technical', 'form', 'technical_container'}
             contextual = inherited_admin and bool(CONTEXTUAL.fullmatch(key))
             document_shell = bool(DOCUMENT_ROOT.fullmatch(label_key(title))) and parent is None
             division = parent is None and not inside_form and display_wrapper(
                 title, [Heading(child['title']) for child in children[node_id]], a_records)
             wrapper = bool(PACKAGE_WRAPPER.fullmatch(key)) and not inside_form
-            shell = division or wrapper or (not protected and (entry['kind'] == 'shell' or document_shell))
+            shell = division or wrapper or (not protected and (
+                entry['kind'] == 'shell' or document_shell or classification == 'shell'))
             field = entry['form_child'] and original_form_field(entry['path'][-2], title, a_records)
-            real_material = entry['kind'] != 'form' and not field and (not admin or any('B 评分证明' in reason for reason in entry['positive'])) and material_only(
-                title, all_records)
+            real_material = entry['kind'] != 'form' and not field and (
+                not admin or any('B 评分证明' in reason for reason in entry['positive'])) and (
+                classification == 'material' or material_only(title, all_records))
             child_outcomes = visit(node_id, (admin or contextual) and not protected and key != '政府采购政策', real_material)
             if all(child['delete'] or child.get('material_detail') for child in child_outcomes) and real_material:
                 materials = [entry['path'], *(path for child in child_outcomes for path in child.get('materials', []))]
@@ -608,7 +612,7 @@ def inspect(nodes, roots, sources, correspondences, judgments=None):
                 elif decision['decision'] != 'keep':
                     pending.append({'node_id': node_id, 'path': list(entry['path']), 'reason': decision['reason']})
             outcomes.append({'delete': False, 'node': node, 'children': child_outcomes,
-                             'lift': (shell or (explicit_admin or presentation) and not protected)
+                             'lift': (shell or (explicit_admin or presentation or classification == 'admin') and not protected)
                              and bool(child_outcomes) and not all_admin and not inside_form,
                              'lift_reason': '技术分部穿透，保留原格式出处' if division else '已识别的目录或通用提交外壳'})
         return outcomes

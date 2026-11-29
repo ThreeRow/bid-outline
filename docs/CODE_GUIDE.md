@@ -13,6 +13,18 @@ PYTHONPATH=src python -m bid_outline ab-directory \
 
 新路线的编排、提示词装配和结构检查在 `workflow/ab_directory/`。当前 A/B 未确认到可写主干时，`C-DRAFT` 使用同一检查点中已采用的 C 整理结果起草初始树，结果记录保留上游缺口和采用来源。后续定稿规则见 [47 号交接](47_AB自由编排新路线设计与交接.md)。
 
+主观维度补齐在范围清理后运行，从 B 原文识别评审维度。程序在当前树上定位对象、检查覆盖，只为有明确证据的缺口追加目录节点。`dimensions.json` 记录追加、已有承接、待核位置和版本。 [主观维度实现](../src/bid_outline/workflow/ab_directory/dimensions.py)
+
+`stages/ab_directory/evidence.json` 按 A/B/C 保存定位范围、原文记录和已采用整理产物的输入血缘。记录有稳定证据 ID、章节路径和元素位置。B/C 表格行保留行号、单元格及适用上下文，A 表单模板保留完整表格。`materials` 中的负责范围和参考上下文分开记录，`overlapping_evidence_ids` 只表示负责范围与原文单元相交，精确范围以 `owned_refs` 为准。
+
+`workflow/ab_directory/versions.py` 的 `DirectoryVersions` 通过 `result.json` 中的 `evidence_artifact_id` 读取证据，通过 `head()` 和 `read()` 读取当前或历史树。`edit()` 接收步骤、预期树版本、按节点 ID 的动作、证据 ID 和理由，复用现有删除、提升、标注和维度追加操作。处理记录与树版本保存在 `stages/directory_updates/`。通过 `edit()` 提交的动作另外生成 `edit_result.json`，保存受影响节点的前后位置。
+
+固定表登记和请求投影见 `stages/ab_directory/fixed_forms.json`，包括原文证据 ID、适用包别、同组栏目和省去的标题行。`result.json` 记录恢复动作、待核位置和恢复前后树版本。恢复后的空叶带 `fixed_form_id` 与 `independent_form`，提升的可写子项保留节点 ID。`tree.json` 指向本次流程最后采用的树版本。
+
+固定表处理后接 `workflow/ab_directory/scope.py` 的技术范围清理。`scope.json` 保存动作、前后树版本、按节点 ID 关联的原文证明要求及待核项。`scope_review.txt` 在发生编辑时展示清理前目录，移出项带 `【非范围】`，去壳项带 `【提升子项】`。正文编写使用清理后树；原义校验和通用 A 格式绑定另行接入。
+
+`workflow/ab_directory/titles.py` 在树采用时生成 `ab_title`，记录原标题、匹配标题、显示标题、序号及可核实的附件、列项证据。固定表恢复和范围清理后，存续节点沿 ID 保留这些信息。`stages/directory_updates/` 的版本目录提供 `directory_view.txt`，用缩进查看该版本；`DirectoryVersions.render()` 也可按需生成编号视图。流程输出 `directory_numbered.txt` 供人工查看，`directory_for_c.md` 用完整 Markdown 标题表达同一棵树，供后续 C 补写接入。两份文件均对应 `tree.json` 的版本，`directory.txt` 保留该树的原始节点标题。
+
 ## 既有整体流程
 
 第 43 号路线在 `OverallRunner.draft` 接入。`prepare_c_directory` 先清理 B 展开后的目录，再按配置进入常规 G07-C 或固定树补写。`workflow/writeup_source.py` 负责原文和预算内分批，`workflow/directory_writeup.py` 执行批次并按源序回填，`model/markdown_writeup.py` 按固定树匹配标题和正文。启用方式和验收范围见 [43 号实施文档](43_Markdown目录补写与Expand对接实施.md)。

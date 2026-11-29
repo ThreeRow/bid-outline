@@ -7,6 +7,7 @@ import time
 from bid_outline.export.markdown import write_atomic
 from bid_outline.model.budget import BudgetExceeded, TaskExecutionError
 from bid_outline.model.executor import CallLimitExceeded, ModelExecutor, OutputTruncated, utcnow
+from bid_outline.model.markdown_writeup import headings
 from bid_outline.model.text_directory import paths
 from bid_outline.model.train_client import TrainClientError
 from bid_outline.storage import ArtifactStore
@@ -14,13 +15,17 @@ from bid_outline.storage.directory_history import DirectoryHistory, identity
 from bid_outline.storage.runtime_source import capture_source
 from bid_outline.storage.stages import StageArchive
 
+from .dimensions import plan_dimensions
+from .evidence import build_evidence
+from .fixed_forms import project, register
 from .inputs import has_writable_title
 from .prompts import TASKS
+from .scope import plan_scope, retain_proofs
 from .structure import candidate_details, check_fidelity, observe_draft, parse_reply
+from .versions import DirectoryVersions, STREAM
 
 
-FLOW = 'ab-directory-2'
-STREAM = 'ab_directory'
+FLOW = 'ab-directory-7'
 
 
 class PendingModelResult(TaskExecutionError):
@@ -103,17 +108,89 @@ class ABDirectoryRunner:
             if fidelity['diagnostics']:
                 details['status'] = 'structure_failed'
         candidate = {'source': source, 'reply_artifact_id': reply['artifact_id'], **details}
-        dependencies = [reply['artifact_id']] + ([raw['artifact_id']] if raw is not None else [])
+        dependencies = [reply['artifact_id'], self.versions.evidence_artifact_id]
+        if raw is not None:
+            dependencies.append(raw['artifact_id'])
         candidate_id = self.artifacts.put('ab_directory_candidate', candidate, parents=dependencies)
         candidate['artifact_id'] = candidate_id
         self.trace['candidates'].append(candidate)
         if details['status'] != 'parse':
             return False
-        decision = self.history.submit_validated(STREAM, source, candidate_id, tree)
+        decision = self.versions.adopt(source, candidate_id, tree)
         self.trace.update(status='adopted', selected_source=source,
                           version_artifact_id=decision['version_artifact_id'],
                           decision_artifact_id=decision['decision_artifact_id'])
+        if self.fixed_forms:
+            result = self.versions.restore_fixed_forms(decision['version_artifact_id'], self.fixed_form_registry,
+                                                       self.fixed_forms)
+            self.trace['fixed_forms']['restoration'] = result
+            if 'decision_artifact_id' in result:
+                self.trace.update(version_artifact_id=result['output_version'],
+                                  decision_artifact_id=result['decision_artifact_id'])
+        self.clean_scope()
+        self.complete_dimensions()
         return True
+
+    def clean_scope(self):
+        version_id = self.trace['version_artifact_id']
+        before = self.versions.read(version_id)['nodes']
+        edits, pending = plan_scope(before, self.source_records)
+        output_id = version_id
+        receipt = {}
+        if edits:
+            evidence_ids = list(dict.fromkeys(eid for edit in edits for eid in edit['evidence_ids']))
+            receipt = self.versions.edit('technical_scope', expected_parent=version_id, edits=edits,
+                                         evidence_ids=evidence_ids, reason='按技术标范围与材料用途清理')
+            output_id = receipt['output_version']
+            self.trace.update(version_artifact_id=output_id, decision_artifact_id=receipt['decision_artifact_id'])
+        after = self.versions.read(output_id)['nodes'] if edits else before
+        retained, proof_pending = retain_proofs(before, after, self.source_records, edits)
+        if receipt:
+            removed_ids = {node['node_id'] for node in before} - {node['node_id'] for node in after}
+            lifted_ids = {edit['node_id'] for edit in edits if edit['action'] == 'lift'}
+            review = []
+            for path, node in headings(before):
+                node_id = node['node_id']
+                marker = ('【提升子项】' if node_id in lifted_ids else
+                          '【非范围】' if node_id in removed_ids else '')
+                review.append('  ' * (len(path) - 1) + path[-1] + marker)
+            write_atomic(self.output / 'scope_review.txt', '\n'.join(review) + '\n')
+        result = {'input_version': version_id, 'output_version': output_id, 'actions': edits,
+                  'pending': pending, 'retained_material_requirements': retained,
+                  'material_requirement_pending': proof_pending, **receipt}
+        parents = [version_id, self.versions.evidence_artifact_id]
+        if receipt:
+            parents.append(receipt['artifact_id'])
+        artifact_id = self.artifacts.put('ab_directory_scope', result, parents=parents)
+        self.write_json(self.output / 'scope.json', {**result, 'artifact_id': artifact_id})
+        self.trace['scope'] = {'artifact_id': artifact_id, 'input_version': version_id,
+                               'output_version': output_id, 'actions': len(edits),
+                               'pending': len(pending) + len(proof_pending)}
+
+    def complete_dimensions(self):
+        version_id = self.trace['version_artifact_id']
+        nodes = self.versions.read(version_id)['nodes']
+        edits, covered, pending = plan_dimensions(nodes, self.source_records.get('B', []))
+        output_id, receipt = version_id, {}
+        if edits:
+            evidence_ids = list(dict.fromkeys(eid for edit in edits for eid in edit['evidence_ids']))
+            receipt = self.versions.edit('subjective_dimensions', expected_parent=version_id, edits=edits,
+                                         evidence_ids=evidence_ids, reason='按原文评审对象补齐未覆盖的主观维度')
+            output_id = receipt['output_version']
+            self.trace.update(version_artifact_id=output_id, decision_artifact_id=receipt['decision_artifact_id'])
+        result = {'input_version': version_id, 'output_version': output_id,
+                  'actions': edits, 'covered': covered, 'pending': pending}
+        if receipt:
+            result['edit_result_artifact_id'] = receipt['artifact_id']
+            result['changes'] = receipt['changes']
+        parents = [version_id, self.versions.evidence_artifact_id, self.trace['scope']['artifact_id']]
+        if receipt:
+            parents.append(receipt['artifact_id'])
+        artifact_id = self.artifacts.put('ab_directory_dimensions', result, parents=parents)
+        self.write_json(self.output / 'dimensions.json', {**result, 'artifact_id': artifact_id})
+        self.trace['dimensions'] = {'artifact_id': artifact_id, 'input_version': version_id,
+                                    'output_version': output_id, 'added': sum(len(edit['nodes']) for edit in edits),
+                                    'covered': len(covered), 'pending': len(pending)}
 
     async def generate(self, basis, basis_id):
         raw = await self.ask('generate_free', 'AB-GENERATE', basis, [basis_id], output='free')
@@ -168,8 +245,20 @@ class ABDirectoryRunner:
     async def run(self, loaded, basis):
         started = time.monotonic()
         archive = StageArchive(self.directory, self.artifacts)
+        evidence = build_evidence(loaded, basis['artifact_ids'])
+        self.source_records = {category: group['records'] for category, group in evidence['categories'].items()}
         imported = archive.import_input(loaded)
-        basis_id = self.artifacts.put('ab_directory_basis', basis, parents=[imported])
+        evidence_id = self.artifacts.put('ab_source_evidence', evidence, parents=[imported])
+        self.versions = DirectoryVersions(self.history, evidence_id)
+        forms, ambiguous = register(evidence['categories']['A']['records'])
+        self.fixed_forms = [form for form in forms if form['form_id'] not in ambiguous]
+        materials, omissions = project(basis['materials'], self.fixed_forms)
+        c_materials, c_omissions = project(basis['c_materials'], self.fixed_forms)
+        registry = {'forms': forms, 'ambiguous_form_ids': ambiguous, 'input_omissions': omissions + c_omissions}
+        self.fixed_form_registry = self.artifacts.put('ab_fixed_form_registry', registry, parents=[evidence_id])
+        model_inputs = {'model_materials': materials, 'c_draft_materials': c_materials}
+        basis_id = self.artifacts.put('ab_directory_basis', {**basis, **model_inputs},
+                                      parents=[imported, evidence_id, self.fixed_form_registry])
         snapshot = self.artifacts.put('runtime_source', {'files': capture_source()})
         self.manifest = {
             'run_id': identity('run_', [str(self.directory), utcnow()]),
@@ -181,17 +270,22 @@ class ABDirectoryRunner:
         self.trace = {
             'status': 'incomplete', 'source': loaded['source_run'],
             'checkpoint_artifact_id': loaded['artifact_id'], 'basis_artifact_id': basis_id,
+            'evidence_artifact_id': evidence_id,
+            'fixed_forms': {'registry_artifact_id': self.fixed_form_registry, 'registered': len(forms),
+                            'ambiguous_form_ids': ambiguous},
             'source_gap': basis['source_gap'], 'has_substantive_basis': basis['has_substantive_basis'],
             'selected_source': None, 'version_artifact_id': None,
             'attempts': [], 'candidates': [], 'semantic_quality': 'not_evaluated',
         }
         self.save_manifest()
-        self.write_json(self.output / 'input.json', {**basis, 'artifact_id': basis_id})
+        self.write_json(self.output / 'input.json', {**basis, **model_inputs, 'artifact_id': basis_id})
+        self.write_json(self.output / 'evidence.json', {**evidence, 'artifact_id': evidence_id})
+        self.write_json(self.output / 'fixed_forms.json', {**registry, 'artifact_id': self.fixed_form_registry})
         try:
-            if basis['has_substantive_basis']:
-                await self.generate(basis['materials'], basis_id)
+            if basis['has_substantive_basis'] and materials:
+                await self.generate(materials, basis_id)
             else:
-                await self.draft_from_c(basis, basis_id)
+                await self.draft_from_c({**basis, 'c_materials': c_materials}, basis_id)
         except PendingModelResult as exc:
             self.trace.update(status='provider_pending', reason=str(exc))
         except CallLimitExceeded as exc:
@@ -217,6 +311,8 @@ class ABDirectoryRunner:
             version = self.artifacts.get(version_id)
             self.write_json(self.output / 'tree.json', version)
             write_atomic(self.output / 'directory.txt', version['text'] + '\n')
+            write_atomic(self.output / 'directory_numbered.txt', self.versions.render(version_id, numbered=True) + '\n')
+            write_atomic(self.output / 'directory_for_c.md', self.versions.render(version_id, headings=True) + '\n')
         if not self.repository.list_attempts():
             write_atomic(self.directory / 'calls.md', '# Model calls\n\n无模型调用。\n')
         self.trace['seconds'] = round(time.monotonic() - started, 6)
@@ -224,15 +320,24 @@ class ABDirectoryRunner:
                 *(item['artifact_id'] for item in self.trace['attempts'] if item.get('artifact_id'))]
         if self.trace.get('decision_artifact_id'):
             refs.append(self.trace['decision_artifact_id'])
+        if self.trace.get('scope'):
+            refs.append(self.trace['scope']['artifact_id'])
+        if self.trace.get('dimensions'):
+            refs.append(self.trace['dimensions']['artifact_id'])
         result_id = self.artifacts.put('ab_directory_result', self.trace, parents=list(dict.fromkeys(refs)))
         self.write_json(self.output / 'result.json', {**self.trace, 'artifact_id': result_id})
-        issues = basis['upstream_unprocessed'] or basis['upstream_issues'] or basis['source_gap']
+        fixed = self.trace['fixed_forms']
+        scope_pending = self.trace.get('scope', {}).get('pending', 0)
+        dimensions_pending = self.trace.get('dimensions', {}).get('pending', 0)
+        issues = (basis['upstream_unprocessed'] or basis['upstream_issues'] or basis['source_gap']
+                  or fixed['ambiguous_form_ids'] or fixed.get('restoration', {}).get('pending')
+                  or scope_pending or dimensions_pending)
         status = ('completed_with_issues' if issues else 'completed') if version_id else 'incomplete'
         if self.trace['status'] == 'failed':
             status = 'failed'
         self.manifest.update(status=status, stage=STREAM, finished_at=utcnow(),
                              ab_directory_result_artifact_id=result_id,
-                             issue_count=len(basis['upstream_issues']),
+                             issue_count=len(basis['upstream_issues']) + scope_pending + dimensions_pending,
                              model_stats=dict(self.executor.stats))
         self.save_manifest()
 

@@ -79,6 +79,9 @@ class DirectoryHistory:
             version = self.artifacts.get(record['version_artifact_id'])
             write_atomic(folder / 'tree.json', json.dumps(version, ensure_ascii=False, indent=2) + '\n')
             write_atomic(folder / 'directory.txt', version['text'])
+            if any('ab_title' in node for node in version['nodes']):
+                write_atomic(folder / 'directory_view.txt',
+                             self.render_version(record['version_artifact_id'], display=True) + '\n')
         return {**record, 'decision_artifact_id': aid}
 
     def _save(self, record):
@@ -117,14 +120,17 @@ class DirectoryHistory:
         tree = parse(text, **options)
         return self._commit(record, tree)
 
-    def submit_validated(self, stream, update_key, source_artifact_id, tree, *, expected_parent=None):
+    def submit_validated(self, stream, update_key, source_artifact_id, tree, *, expected_parent=None,
+                         bindings=None, annotations=None):
         """Publish a tree validated under the calling workflow's own contract."""
         if tree.status != 'parse' or not tree.roots:
             raise ValueError('validated directory submission requires a non-empty accepted tree')
         self.artifacts.envelope(source_artifact_id)
         key = identity('du_', [stream, update_key])
-        signature = identity('input_', ['validated-tree', source_artifact_id, expected_parent,
-                                        render(tree.roots), tree.diagnostics])
+        signature_parts = ['validated-tree', source_artifact_id, expected_parent, render(tree.roots), tree.diagnostics]
+        if bindings is not None or annotations is not None:
+            signature_parts.extend([bindings, annotations])
+        signature = identity('input_', signature_parts)
         if previous := self.update(key):
             if previous['signature'] != signature:
                 raise ValueError('directory update identity reused with different inputs')
@@ -133,6 +139,10 @@ class DirectoryHistory:
                   'source_artifact_id': source_artifact_id, 'expected_parent': expected_parent,
                   'signature': signature, 'options': {}, 'renames': {},
                   'repair_attempts': 0, 'semantic_quality': 'not_evaluated'}
+        if bindings is not None:
+            record['bindings'] = bindings
+        if annotations is not None:
+            record['annotations'] = annotations
         return self._commit(record, tree)
 
     def _commit(self, record, tree):
@@ -199,29 +209,40 @@ class DirectoryHistory:
             siblings.setdefault((node['parent_id'], renames.get(node['node_id'], node['title'])), []).append(node)
         output, reused, added, ambiguous = [], [], [], []
         annotations = {tuple(row['position']): row['fields'] for row in record.get('annotations', [])}
+        bindings = {tuple(row['position']): row['node_id'] for row in record.get('bindings', [])}
+        if (len(bindings) != len(record.get('bindings', [])) or len(set(bindings.values())) != len(bindings)
+                or set(bindings.values()) - by_id.keys()):
+            raise ValueError('invalid directory node bindings')
         def visit(nodes, parent_id, prefix=()):
             counts = Counter(node.title for node in nodes)
             for order, node in enumerate(nodes, 1):
-                matches = siblings.get((parent_id, node.title), [])
+                position = (*prefix, order)
+                if 'bindings' in record:
+                    matches = [by_id[bindings[position]]] if position in bindings else []
+                else:
+                    matches = siblings.get((parent_id, node.title), [])
                 inherited = {}
-                if counts[node.title] == 1 and len(matches) == 1:
+                if position in bindings or counts[node.title] == 1 and len(matches) == 1:
                     node_id = matches[0]['node_id']
                     reused.append(node_id)
                     if node.title == matches[0]['title']:
                         inherited = {key: matches[0][key] for key in ('title_notes', 'display_title',
                                      'material_requirement', 'hide_in_directory', 'independent_form',
-                                     'format_specified', 'format_evidence') if key in matches[0]}
+                                     'format_specified', 'format_evidence', 'format_evidence_ids',
+                                     'fixed_form_id', 'ab_title')
+                                     if key in matches[0]}
                 else:
                     node_id = identity('dn_', [record['update_id'], parent_id, order, node.title])
                     added.append(node_id)
                     if matches or counts[node.title] > 1:
                         ambiguous.append({'title': node.title, 'parent_id': parent_id,
                                           'old_candidates': [x['node_id'] for x in matches]})
-                position = (*prefix, order)
                 output.append({'node_id': node_id, 'parent_id': parent_id, 'order': order, 'title': node.title,
                                **inherited, **annotations.get(position, {})})
                 visit(node.children, node_id, position)
         visit(tree.roots, None)
+        if len(reused) < len(bindings):
+            raise ValueError('directory node binding targets a missing position')
         return {'contract': 'directory-tree-1', 'stream': record['stream'],
             'parent_version_id': record['expected_parent'], 'nodes': output,
             'update_id': record['update_id'], 'source_artifact_id': record['source_artifact_id'],
@@ -295,7 +316,8 @@ class DirectoryHistory:
                     child_id = identity('dn_', [key, node_id, offset, item['title']])
                     added.append(child_id)
                     output.append({'node_id': child_id, 'parent_id': node_id, 'order': size + offset,
-                                   'title': item['title'], 'dimension': item['dimension']})
+                                   'title': item['title'], 'dimension': item['dimension'],
+                                   **({'ab_title': item['ab_title']} if 'ab_title' in item else {})})
             return [semantic_key(node['title']) for node in siblings]
 
         visit()
@@ -328,7 +350,7 @@ class DirectoryHistory:
             self._save(record)
         return self._publish(record)
 
-    def render_version(self, artifact_id, *, numbered=False, display=False, markdown=False):
+    def render_version(self, artifact_id, *, numbered=False, display=False, markdown=False, headings=False):
         version = self.artifacts.get(artifact_id)
         children = {}
         for node in version['nodes']:
@@ -343,7 +365,9 @@ class DirectoryHistory:
                 title = display_label(node) if display else node['title']
                 if markdown:
                     title = title.replace('\\', '\\\\').replace('*', r'\*').replace('_', r'\_').replace('`', r'\`').replace('[', r'\[').replace('<', '&lt;')
-                lines.append(('    ' if markdown else '  ') * len(prefix) + ('- ' if markdown else '') + number + title)
+                marker = ('#' * len(current) + ' ' if headings else
+                          ('    ' if markdown else '  ') * len(prefix) + ('- ' if markdown else ''))
+                lines.append(marker + number + title)
                 visit(node['node_id'], current)
         visit(None, [])
         return '\n'.join(lines)
