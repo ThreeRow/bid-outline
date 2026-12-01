@@ -23,6 +23,7 @@ def table_rows(table):
         owned = sorted([c for c in cells if c['row'] == row], key=lambda c: c.get('col', 0))
         inherited = [c for c in cells if c['row'] < row < c['row'] + c.get('row_span', 1)]
         rows.append({'row': row, 'text': ' | '.join(cell_text(c) for c in owned), 'cell_ids': [c['id'] for c in owned],
+                     'cells': [cell_text(c) for c in sorted(owned + inherited, key=lambda c: c['col'])],
                      'header': bool(owned) and all(c.get('column_header', False) for c in owned),
                      'inherited_text': ' | '.join(cell_text(c) for c in inherited), 'inherited_cell_ids': [c['id'] for c in inherited]})
     return rows
@@ -51,8 +52,6 @@ def read_document(path: Path, reader: str = 'reading') -> Document:
     for name in ('validation.json', 'source_map.json', 'manifest.json'):
         if (path.parent / name).is_file():
             digest_input.extend(name.encode() + b'\0' + (path.parent / name).read_bytes())
-    digest = hashlib.sha256(digest_input).hexdigest()
-    docid = 'doc-' + digest[:20]
     diagnostics = list(corrected.get('issues', []))
     diagnostics.extend(data.get('issues', []))
     manifest_path = path.parent / 'manifest.json'
@@ -68,6 +67,13 @@ def read_document(path: Path, reader: str = 'reading') -> Document:
         diagnostics.append({'kind': 'reader_status_mismatch', 'manifest_status': manifest['status'], 'validation_status': validation['status']})
     diagnostics.extend(validation.get('issues', []))
     mapping = _json(path.parent / 'source_map.json') if (path.parent / 'source_map.json').is_file() else {}
+    toc_path = path.parent / 'headings/toc.json'
+    toc = _json(toc_path) if toc_path.is_file() else {}
+    toc_blocks = set(toc.get('block_ids', ())) if toc.get('entries') else set()
+    if toc_blocks:
+        digest_input.extend(b'\0toc_block_ids\0' + '\n'.join(sorted(toc_blocks)).encode())
+    digest = hashlib.sha256(digest_input).hexdigest()
+    docid = 'doc-' + digest[:20]
     fragment_sources = mapping.get('fragment_sources', {})
     if isinstance(fragment_sources, list):
         fragment_sources = {f['fragment_id']: f for f in fragment_sources}
@@ -102,6 +108,8 @@ def read_document(path: Path, reader: str = 'reading') -> Document:
             reference['source_map'] = fragment_sources[fid]
         reference['word_elements'] = [word_elements[wid] for wid in aligned_words.get(bid, []) if wid in word_elements]
         metadata = {'role': fragment.get('role'), 'heading_status': fragment.get('heading_status')}
+        if bid in toc_blocks and not fragment.get('section_id') and not fragment.get('chapter_id'):
+            metadata['is_toc'] = True
         text = fragment.get('text', '')
         precision = 'parsed_text'
         start, end = fragment.get('start_offset'), fragment.get('end_offset')

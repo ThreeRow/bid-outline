@@ -11,7 +11,8 @@ from .stage4_dimensions import PACKAGE
 
 RELATION = re.compile(r'(B\d+)\s*[:：]\s*(合并|挂接|并列)(?:\s*[:：]\s*(A\d+))?')
 OTHER = re.compile(r'(?:与评审相关的)?(?:供应商|投标人)?(?:认为|认为需要|认为有必要)?(?:需要|必要)?(?:提交的|提供的)?'
-                   r'其他(?:与评审相关的|相关)?(?:技术)?(?:文件|资料|材料|附件|说明)?(?:或说明)?')
+                   r'其他(?:与评审相关的|相关)?(?:技术)?(?:文件|资料|材料|附件|说明)?(?:或说明)?(?:等)?'
+                   r'|.+(?:及|和|与|、)其他')
 
 
 def recipients(roots, a_records):
@@ -70,6 +71,11 @@ def assemble(roots, targets, branches, relations):
     parallel = []
     division = roots[0] if len(roots) == 1 and DIVISION.fullmatch(label_key(roots[0].title)) else None
     parallel_path = (division.title,) if division else ()
+    merge_titles = defaultdict(set)
+    for key, node, _, _ in branches:
+        action, target, _ = relations.get(key, (None, None, None))
+        if action == '合并':
+            merge_titles[target].add(label_key(NUMBERED.sub('', node.title)))
     for key, node, basis, scope in branches:
         action, target, reason = relations.get(key, ('并列', None, '无须判断的独立分支'))
         if target:
@@ -78,7 +84,12 @@ def assemble(roots, targets, branches, relations):
             b_scope = set(PACKAGE.findall(normalized(node.title + '/' + scope)))
             a_condition = semantic_key(anchor.title)[2]
             b_condition = semantic_key(node.title)[2]
-            if ((b_scope and b_scope != a_scope) or
+            a_label, b_label = (label_key(NUMBERED.sub('', item.title)) for item in (anchor, node))
+            if action == '合并' and len(merge_titles[target]) > 1 and a_label != b_label:
+                action, target, reason = '并列', None, '多个不同评审对象不能共同改用同一栏目名称'
+            elif action == '合并' and a_label.endswith(('承诺', '承诺书', '承诺函')) and '承诺' not in b_label:
+                action, target, reason = '并列', None, '承诺栏目和实质评审主题用途不同'
+            elif ((b_scope and b_scope != a_scope) or
                     (action == '合并' and b_condition and b_condition != a_condition)):
                 action, target, reason = '并列', None, '包别或适用条件无法确认一致'
         if not target:

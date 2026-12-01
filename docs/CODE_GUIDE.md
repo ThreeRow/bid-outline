@@ -6,6 +6,8 @@
 
 A 整理与合并通过 `AdaptiveText.scope_a` 移出明确的非技术栏目和真实证明材料。`framework_support.format_basis` 复用同一过滤规则，避免在原文格式恢复时补回这些标题。原答和来源仍可沿产物依赖回查。
 
+ABC 定位规则为 `complete-section-rules-7`。`document/procurement_fields.py` 回取公告和前附表的明确采购字段。`location_rules.py` 按小节标题与实质义务回取履约正文。`annexes.py` 回取有明确边界的技术表单与合同附件。`scoring_references.py` 解析实际技术评分表中的条款、路径及标记引用，两端来源记入 `stages/scoring_references.json`。E01 使用 `SectionBlocks` 的章节 ID，仍兼容可唯一匹配的标题路径；`SourceIndex` 将文首目录行排除出定位索引。
+
 核对日期：2026-11-16；本工作区为基于0.16.0的0.19.0.dev4，默认WorkflowRunner为OverallRunner，flow为overall-directory-1。已实现两阶段结构修复及阶段2—4；directory终点输出初步目录，尚未实现review、修订及末端评价维度添加。真实语义质量尚未验收。
 
 设计入口：[31号方向](31_整体生成与目录树维护设计方向.md)、[32号实施规划](32_整体生成与目录树维护实施规划.md)。Prompt审阅入口：[33号结构硬修复审阅稿](33_结构硬修复Prompt审阅稿.md)。

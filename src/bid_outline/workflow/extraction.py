@@ -3,11 +3,14 @@ import json
 import re
 
 from bid_outline.document.anchors import fields, match_anchors
-from bid_outline.document.annexes import resolve_technical_annexes
+from bid_outline.document.annexes import resolve_technical_annexes, technical_form_annexes
 from bid_outline.document.locate import position_hits
 from bid_outline.document.location_rules import (LOCAL, DIRECT, VERSION, TECHNICAL_SCORE_TITLE,
-    GENERAL_SCORE_TITLE, SCORE_GUIDE_TITLE, compact, position_categories, scoring_table_evidence, section_title)
+    GENERAL_SCORE_TITLE, SCORE_GUIDE_TITLE, PERFORMANCE_SECTION_BODY, compact, performance_section,
+    position_categories, scoring_table_evidence, section_title)
 from bid_outline.document.paragraph_context import list_groups
+from bid_outline.document.procurement_fields import FRONT, procurement_fields
+from bid_outline.document.scoring_references import scoring_references
 from bid_outline.document.service_plans import resolve_service_plans
 from bid_outline.document.source_index import SourceIndex
 from bid_outline.document.section_blocks import SectionBlocks
@@ -56,10 +59,10 @@ class Extraction:
         return matches, errors
 
     async def directory(self):
-        overview = '\n'.join(' / '.join(node.path) for node in self.blocks.nodes.values())
+        overview = '\n'.join(f'{node.key}\t' + ' / '.join(node.path) for node in self.blocks.nodes.values())
         # Missing directory is explicit; source-derived structural paths are still useful.
         if not overview:
-            self.runner.issues.append({'kind': 'missing_section_index', 'detail': '无可定位章节；不退回全文盲匹配'})
+            self.runner.issues.append({'kind': 'missing_section_index', 'detail': '无可定位章节；仍检查明确的正文采购字段'})
             return
         if not self.config.directory_assistance:
             return
@@ -146,6 +149,20 @@ class Extraction:
         self.candidates = position_hits(self.index, self.positions)
         elements = self.index.ordered_elements
         annexes = list(resolve_technical_annexes(self.index, self.blocks, self.positions))
+        forms = list(technical_form_annexes(self.index, self.blocks))
+        procurement = list(procurement_fields(self.index, self.blocks))
+        performance_sections = {}
+        for node in self.blocks.nodes.values():
+            title = section_title(node.path[-1])
+            if not performance_section(title) and not (
+                    re.search(r'招标范围|采购范围', title) and FRONT.search(' / '.join(node.path))):
+                continue
+            body = [elements[pos] for pos in node.positions if elements[pos].metadata.get('role') != 'heading']
+            supporting = [element.element_id for element in body if (
+                PERFORMANCE_SECTION_BODY.search(element.text)
+                or (element.kind == 'table' and re.search(r'详细工作内容|技术需求|技术参数|验收标准|考核要求', element.text)))]
+            if supporting:
+                performance_sections[node.key] = supporting
         groups_by_element = {}
         for group in list_groups(self.index.document):
             leader_key = self.blocks.element_section.get(group[0].element_id)
@@ -159,6 +176,11 @@ class Extraction:
         candidate_id = self.save('rule_candidates', {'positions': [
             {'path': list(path), 'categories': sorted(categories)} for path, categories in self.positions.items()],
             'candidates': self.candidates, 'technical_annexes': [a.record(elements) for a in annexes],
+            'technical_form_annexes': [{'title': title, 'element_ids': [elements[pos].element_id for pos in scope]}
+                                       for scope, title in forms],
+            'procurement_fields': [{'label': name, 'element_ids': [elements[pos].element_id for pos in scope]}
+                                   for scope, name in procurement],
+            'performance_sections': performance_sections,
             'referenced_service_plans': [
                 {**{key: value for key, value in plan.items() if key != 'positions'},
                  'element_ids': [elements[position].element_id for position in plan['positions']]}
@@ -192,6 +214,12 @@ class Extraction:
                 self.note('投标服务方案引用定位', source, ' '.join(filter(None, [plan['lot'], plan['issue']])))
             else:
                 select_scope('A', 'referenced_service_plan', plan['positions'], '招标文件引用的标段方案要求：' + plan['lot'])
+        for positions, label in procurement:
+            select_scope('C', 'procurement_field', positions, '明确的采购字段：' + label)
+        for positions, title in forms:
+            select_scope('A', 'technical_form_annex', positions, '明确技术附件表单：' + title)
+        for key in performance_sections:
+            select(key, 'C', '明确履约小节与正文或表格依据')
 
         contract_versions = {compact(element.text): element.element_id for element in elements if re.match(
             r'^\s*(?:备注\s*[：:]\s*)?本章合同条款及格式采用.{0,120}(?:示范文本|标准.{0,25}招标文件)', element.text)}
@@ -209,7 +237,8 @@ class Extraction:
                 continue
             eid = candidate['unit']['element_id']
             category, scope = candidate['category'], candidate['scope']
-            reason = ('明确技术编制要求：' if category == 'A' else '具体技术履约要求：') + '、'.join(candidate['hits'])
+            reason = {'A': '明确技术编制要求：', 'B': '明确技术评审规则：',
+                      'C': '具体技术履约要求：'}[category] + '、'.join(candidate['hits'])
             if scope == 'complete_section' and eid in self.blocks.element_section:
                 select(self.blocks.element_section[eid], category, reason)
             else:
@@ -323,6 +352,25 @@ class Extraction:
                        key=lambda item:(self.blocks.nodes[item[0][0]].positions[0], item[0][1]))]
         located.extend(self.scoring_tables(covered))
         located = self.add_scoped_ranges(located, scoped)
+        scoring_scopes, scoring_links = {}, []
+        for source, label, positions, issue in scoring_references(self.index, self.blocks, located):
+            scoring_links.append({'reference_element_id': source, 'label': label, 'issue': issue,
+                                  'target_element_ids': [elements[pos].element_id for pos in positions]})
+            if issue:
+                self.note('技术评分引用定位', [source], label + '：' + issue)
+            else:
+                scope = ('B', 'referenced_scoring_requirements', tuple(positions))
+                scoring_scopes.setdefault(scope, []).append('技术评分条款引用：' + label)
+        if scoring_links:
+            self.controls.append(self.save('scoring_references', scoring_links, [candidate_id] + self.controls))
+            located = self.add_scoped_ranges(located, scoring_scopes)
+            for item in located:
+                if item.category != 'B':
+                    continue
+                ids = {element.element_id for element in item.document.elements}
+                applicable = [link for link in scoring_links if ids.intersection(link['target_element_ids'])]
+                if applicable:
+                    item.document.metadata['scoring_reference_context'] = applicable
         located.sort(key=lambda item: (item.document.elements[0].order, item.category))
         self.selected = [r.record() for r in located]
         aid = self.save('selected_ranges', {'ranges': self.selected}, [candidate_id] + self.controls)

@@ -320,7 +320,7 @@ def test_directory_clarification_keeps_feedback_outside_directory_data(tmp_path)
         result,client=await execute(tmp_path,doc,{'E01':['A：不存在的章节','A：特别栏目']},stop_after='candidates')
         assert result['located_ranges'][0]['category']=='A'
         instructions,body=client.requests[1]['messages'][-1]['content'].split('\n\n---\n\n',1)
-        assert body.split('本次资料：\n',1)[1]=='特别栏目'
+        assert body.split('本次资料：\n',1)[1]=='inferred:0:0\t特别栏目'
         assert '上次定位问题' not in instructions and '上次定位问题' in body
         assert '不存在的章节' in body.split('本次资料：\n',1)[0]
     asyncio.run(run())

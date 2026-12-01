@@ -26,6 +26,7 @@ STANDARD_NUMBER = re.compile(
     re.IGNORECASE,
 )
 STANDARD_PART = re.compile(r"^第[一二三四五六七八九十两\d]+部分\s*[：:]")
+ATTACHMENT = re.compile(r"^附件[一二三四五六七八九十百\d]+[：:、]\s*([^\r\n]+)$")
 PRIMARY_STRUCTURE = {"目录一级标题线索", "原生一级标题线索", "同类连续编号线索"}
 
 
@@ -180,9 +181,27 @@ def make_primary_groups(blocks, toc, toc_ids, config):
         if key not in known:
             groups.append(HeadingGroup(f"P{len(groups)+1:04d}", title, []))
             known.add(key)
-    # Unnumbered Word/Docling headings at the outermost native level supplement
-    # primary discovery; numbered default targets already provide that baseline.
     native_targets = set()
+    # A repeated attachment cover after another numbered attachment supplies
+    # structural evidence even when Word carries no heading style.
+    attachment_run = []
+    previous_attachment = -101
+    for position, block in enumerate(blocks[:-1]):
+        match = ATTACHMENT.fullmatch(block.text.strip()) if block.kind == "paragraph" else None
+        if not match or block.id in toc_ids or not short_title(block.text):
+            continue
+        repeated_title = title_key(blocks[position + 1].text) == title_key(match[1])
+        if position - previous_attachment <= 100 and repeated_title:
+            attachment_run.append(block)
+        previous_attachment = position
+    for block in attachment_run:
+        key = title_key(block.text)
+        if key not in known:
+            groups.append(HeadingGroup(f"P{len(groups)+1:04d}", block.text.strip(), []))
+            known.add(key)
+        native_targets.add(block.id)
+    # Unnumbered Word/Docling headings at the outermost native level supplement
+    # primary discovery when there is no numbered/default target.
     if not groups:
         native = []
         for block in body:
@@ -308,6 +327,17 @@ def body_secondary_prefix(text):
     return match.end() if match else None
 
 
+def annotated_heading_end(text):
+    """Find a title followed by a parenthetical prose note."""
+    match = re.match(r"^\s*([^（(\r\n]{2,65})[（(]", text)
+    if not match or not text.rstrip().endswith(("）", ")")):
+        return None
+    prefix = match[1].rstrip()
+    if short_title(prefix) and re.search(r"[。；;！？!?]", text[match.end():]):
+        return len(prefix) + len(match[1]) - len(match[1].lstrip())
+    return None
+
+
 def _repeated_chapter_title(parent, block):
     if block.kind != "paragraph":
         return False
@@ -368,7 +398,15 @@ def secondary_candidates(
     for block in blocks[start + 1 : end]:
         if block.kind != "paragraph":
             continue
+        words = word_map.get(block.id, [])
+        native_child = any(
+            (word.outline_level == parent_level + 1 if parent_level is not None
+             else word.outline_level == 1)
+            for word in words
+        )
         heading_end = body_secondary_prefix(block.text) if recover_inline else None
+        if native_child and heading_end is None and not short_title(block.text):
+            heading_end = annotated_heading_end(block.text)
         text = block.text[:heading_end].strip()
         if not short_title(text):
             continue
@@ -395,7 +433,7 @@ def secondary_candidates(
             )
         ):
             evidence.append("章内原生形式对应的默认二级候选")
-        for word in word_map.get(block.id, []):
+        for word in words:
             if word.outline_level is not None and (
                 parent_level is None or word.outline_level == parent_level + 1
             ):

@@ -113,3 +113,17 @@ def test_draft_lifts_with_same_visible_title_leave_both_shells():
                (('目录', '服务方案'), {'node_id': 'd', 'parent_id': 'c', 'title': '服务方案'})]
     edits, pending = versioned_actions(outline, [{'path': [shell], 'action': '提升子项'} for shell in ('附件', '目录')])
     assert edits == [] and len(pending) == 2
+
+
+def test_navigation_removal_cannot_hide_a_protected_descendant():
+    text = '评分索引表\n  实施方案\n实施方案'
+    nodes = [
+        {'node_id': 'index', 'parent_id': None, 'order': 1, 'title': '评分索引表'},
+        {'node_id': 'protected', 'parent_id': 'index', 'order': 1, 'title': '实施方案'},
+        {'node_id': 'duplicate', 'parent_id': None, 'order': 2, 'title': '实施方案'},
+    ]
+    roots = parse(text, allow_flat=True).roots
+    edits, _, _ = inspect(nodes, roots, {}, [])
+    assert [(item['node_id'], item['action']) for item in edits] == [('index', 'remove')]
+    edits, _, _ = inspect(nodes, roots, {}, [], preserve_structure={'protected'})
+    assert edits == []

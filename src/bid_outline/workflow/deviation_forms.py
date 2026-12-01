@@ -8,7 +8,7 @@ from bid_outline.model.text_directory import Heading, paths
 from .directory_cleanup import DIVISION, NUMBERED, display_wrapper, is_form, material_only, role
 
 
-TABLE = re.compile(r'[\w/、及和与]{0,34}(?:偏离|偏差)表')
+TABLE = re.compile(r'[\w/、★☆▲△■]{0,44}(?:偏离|偏差)表')
 ANNEX = re.compile(r'^附件\s*([0-9一二三四五六七八九十百]+(?:[-－]\d+)*)\s*[、.．:：]?\s*')
 FORMAT_NOTE = re.compile(r'[（(]格式(?:附后|另附)[）)]$')
 FORMAT_SECTION = re.compile(r'(?:投标|响应)文件(?:的)?(?:编制|(?:内容及)?格式|模板)|技术(?:标|部分|文件)(?:格式|模板)|附件|基本目录')

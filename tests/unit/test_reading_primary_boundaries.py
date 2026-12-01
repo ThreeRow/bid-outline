@@ -2,6 +2,31 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
+def test_native_annotated_heading_splits_title_from_instruction(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'document-reading'))
+    from outline_gen.document_reading import layered_headings as headings
+    from outline_gen.document_reading.config import ReadingConfig
+    from outline_gen.document_reading.models import Block, WordElement
+    from outline_gen.document_reading.sections import build_sections
+    from outline_gen.document_reading.structure import organize_document
+
+    inline = '二、商务技术文件（按原表响应；不完全响应的须填偏离表。）'
+    blocks = [Block('B1', 'paragraph', '第六章 投标文件'),
+              Block('B2', 'paragraph', inline), Block('B3', 'paragraph', '技术偏离表')]
+    word_map = {'B2': [WordElement('W2', 'paragraph', inline, '/w:p[2]', outline_level=1)]}
+    candidates, _ = headings.secondary_candidates(blocks, 0, 3, None, [], word_map, ReadingConfig(), 0)
+    child = next(c for c in candidates if c.block_id == 'B2')
+    primary = headings.Candidate('P1', 'B1', blocks[0].text)
+    sections = build_sections(blocks, [primary, *candidates],
+                              [{'id': primary.id, 'level': 1}, {'id': child.id, 'level': 2}])
+    corrected = organize_document(blocks, sections, candidates=candidates)
+    fragments = [part for part in corrected.fragments if part.block_id == 'B2']
+    assert [(part.role, part.text) for part in fragments] == [
+        ('heading', '二、商务技术文件'), ('paragraph', '（按原表响应；不完全响应的须填偏离表。）'),
+    ]
+    assert corrected.fragments[-1].section_id == sections[-1].id
+
+
 def test_primary_boundaries_require_structure_and_keep_real_part_numbering(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'document-reading'))
     from outline_gen.document_reading import layered_headings as headings

@@ -101,7 +101,8 @@ def locate(document):
 
 def position_hits(index, positions):
     """Find positional signals and combinations that establish a narrower source block."""
-    from .location_rules import (ADMINISTRATIVE_SECTION, GENERIC_C_SIGNAL, LOCAL, WEAK,
+    from .location_rules import (ADMINISTRATIVE_SECTION, BID_TECHNICAL_ITEM, GENERIC_C_SIGNAL,
+                                 LOCAL, TECHNICAL_SELECTION_FACTORS, TECHNICAL_TIE_BREAK, WEAK,
                                  compact, compilation_evidence, performance_evidence, performance_section, section_title)
     output = []
     for n, unit in enumerate(index.units):
@@ -112,6 +113,14 @@ def position_hits(index, positions):
         performance = performance_evidence(text, path)
         administrative = bool(path and ADMINISTRATIVE_SECTION.search(section_title(path[-1])))
         strong = {}
+        if re.search(r'投标资料表|须知|前附表', ' / '.join(path)):
+            item = BID_TECHNICAL_ITEM.search(text) if unit.element.kind == 'table' else None
+            evaluation = (TECHNICAL_TIE_BREAK.search(text) or
+                          TECHNICAL_SELECTION_FACTORS.search(text))
+            if item and not compilation:
+                compilation = item[0]
+            if evaluation:
+                strong['B'] = ('technical_evaluation', evaluation[0][:100])
         if compilation:
             strong['A'] = ('technical_compilation', compilation)
         if performance:

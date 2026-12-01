@@ -382,6 +382,10 @@ def test_directory_keeps_preview_until_g08_approval_then_attaches_to_scored_obje
     assert preview['state']['dimension_status'] == 'pending_prompt_approval'
     assert 'G08' not in [r['_task_type'] for r in fake.requests]
     assert '本次资料：\n位置 1：实施方案' in preview['state']['dimension_decisions'][0]['preview'][-1]['content']
+    body = {r['_task_type']: r['messages'][-1]['content'] for r in fake.requests}
+    assert '实施方案\n  方案完整性' in body['G02']
+    assert '## 实施方案\n### 方案完整性' in body['G06-B']
+    assert '  实施方案\n    方案完整性' in preview['state']['expanded']['text']
     monkeypatch.setattr(stage4_dimensions, 'approved', lambda: True)
     enabled, fake = asyncio.run(execute(tmp_path / 'enabled', 'directory', replies=replies))
     assert enabled['state']['dimension_status'] == 'processed' and enabled['stage4_completed']

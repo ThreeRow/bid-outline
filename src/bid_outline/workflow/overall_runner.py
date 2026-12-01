@@ -22,7 +22,7 @@ from .adaptive_text import AdaptiveText
 from .collaborative_runner import CollaborativeRunner
 from .common import identity, now
 from .extraction import Extraction
-from .framework_support import bound_formats, format_basis, repair_format
+from .framework_support import bound_formats, format_basis, repair_format, restore_annex_positions
 from .stage4_evidence import (
     anchored_records, conditional_limits, missing_proofs, omitted_score_rows, proof_requirements, score_objects,
     source_units, supplement,
@@ -208,7 +208,9 @@ class OverallRunner(CollaborativeRunner):
         tree = parse(item['text'], allow_flat=True)
         if tree.status != 'parse':
             return item
-        changes, pending = repair_format(tree.roots, self.formats())
+        changes = restore_annex_positions(tree.roots, self.sources('A'))
+        repairs, pending = repair_format(tree.roots, self.formats())
+        changes.extend(repairs)
         self.state['framework_format_pending'] = pending
         if not changes and not pending:
             return item

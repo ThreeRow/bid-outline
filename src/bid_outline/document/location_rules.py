@@ -2,11 +2,11 @@
 import re
 from unicodedata import normalize
 
-VERSION = 'complete-section-rules-6'
+VERSION = 'complete-section-rules-7'
 POSITIONS = {
-    'A': re.compile(r'(?:投标|响应)文件(?:的)?(?:内容及)?(?:格式|编制|组成|构成)|须知|前附表|模板|附件|技术标部分|商务技术文件'),
+    'A': re.compile(r'(?:投标|响应)文件(?:的)?(?:相关|内容及)?(?:格式|编制|组成|构成)|投标资料表|须知|前附表|模板|附件|技术标部分|商务技术文件'),
     'B': re.compile(r'评标|评审|评分|评定标|定标办法'),
-    'C': re.compile(r'技术条款|技术(?:和服务)?要求|(?:项目|采购|服务)需求|招标内容|需求书|技术规范|须知|前附表|商务(?:要求|条款)|合同|附件'),
+    'C': re.compile(r'技术条款|技术(?:和服务)?要求|(?:项目|采购|服务)需求|招标内容|需求书|技术规范|投标资料表|须知|前附表|商务(?:要求|条款)|合同|附件'),
 }
 LOCAL = {
     'A': re.compile(r'技术(?:标|部分|文件)|方案|计划|预案|施工组织设计|服务承诺|其他(?:技术)?资料|编制说明|格式自拟|内容自拟|偏离表|(?:必须|应|至少)包括|包括但不限于|文件组成|文件构成'),
@@ -39,23 +39,47 @@ BID_TECHNICAL_DISCLOSURE = re.compile(
     r'(?:明确|说明|列明|写明|载明)[^，,。；;|]{1,45}'
     r'(?:检测|测试|验证|测量|检验)(?:方法|方案|步骤)'
     r'(?:和|及|与|、)(?:数值|指标|参数|标准)')
+BID_TECHNICAL_FORM = re.compile(
+    rf'(?:{BID_SUBMISSION})[^。；;|]{{0,24}}(?:提供|提交|附上|列出|编制)[^。；;|]{{0,30}}'
+    r'(?:表格格式|现场记录表|技术(?:响应|偏离|参数)表|(?:设备|供货)清单|'
+    r'(?:质量保证|技术|售后服务|培训|运维服务)承诺(?:书|函))')
+BID_TECHNICAL_ITEM = re.compile(
+    r'(?:[（(]技术部分[）)]|(?:投标|响应)文件技术部分[：:])\s*(?:<br\s*/?>|\n)\s*'
+    r'(?:[（(]?\d+[）).、]\s*)?[^<\n]{0,40}(?:偏离表|响应表|技术参数评价|技术方案|实施方案)')
+TECHNICAL_TIE_BREAK = re.compile(
+    r'(?:得分|分数)(?:和|与|且)(?:投标)?报价(?:均)?相同[^。；;\n]{0,55}'
+    r'按(?:技术|技术规格)[^。；;，,\n]{0,28}(?:得分|评分)[^。；;\n]{0,10}(?:排序|顺序排列|排列|高低)')
+TECHNICAL_SELECTION_FACTORS = re.compile(
+    r'定标要素[：:][\s\S]{0,1200}现场答辩[。\n<][\s\S]{0,65}(?:技术负责人|项目负责人)')
 
 PERFORMANCE_POSITION = re.compile(
     r'合同|采购公告|招标公告|磋商公告|谈判公告|询价公告|采购邀请|投标邀请|'
-    r'须知前附表|履约时间|合同履行期限|工期要求|交[货付]期限|交[货付]时间')
+    r'投标资料表|须知前附表|履约时间|合同履行期限|工期要求|交[货付]期限|交[货付]时间')
 ADMINISTRATIVE_SECTION = re.compile(
     r'(?:^|[、.．条])(?:询问|质疑|投诉|(?:合同)?款项支付|付款(?:方式|条件|条款)?|(?:竣工|最终)结算|'
     r'(?:履约|投标)保证金|(?:违约|误期)赔偿|违约责任|争议解决)')
 SECTION_NUMBER = re.compile(
-    r'^(?:第[\d一二三四五六七八九十百]+[条章节款]\s*|'
+    r'^(?:第[\d一二三四五六七八九十百]+(?:部分|[条章节款篇卷])\s*|'
     r'\([\d一二三四五六七八九十百]+\)\s*|[一二三四五六七八九十百]+[、.]\s*|'
     r'\d+(?:\.\d+)+(?:\s+|[、.](?!\d)\s*|(?=[\u4e00-\u9fff]))|\d+[、.](?!\d)\s*)')
 PERFORMANCE_SECTION = re.compile(
     r'(?:交[货付](?:时间|期限|方式|要求)?|合同履行期限|施工工期|工期要求|'
-    r'(?:工程|项目|货物|合同|竣工|履约)?验收(?:[与及和、](?:交付|工程接收))?(?:要求|标准|程序|条件)?|'
+    r'(?:工程|项目|货物|合同|竣工|履约)?验收(?:[与及和、](?:交付|工程接收|工程试车))?(?:要求|标准|程序|条件|方式)?|'
     r'质量标准和检验方式|工程质量|质量保证(?:期|与售后服务)?|缺陷责任期(?:与保修)?|'
-    r'(?:售后|技术)服务(?:(?:及|和|与)(?:质量责任|保修责任|质保))?|质保(?:期|要求)?|保修(?:期|责任|要求)?)'
+    r'隐蔽工程检查|试验[与及和、]检验|进度计划|暂停(?:施工|工作)|复工|'
+    r'(?:安全文明施工(?:与环境保护)?|环境保护文明施工)|'
+    r'(?:[\u4e00-\u9fff]{0,45}(?:维修维护(?:管理)?|运维|履约))?(?:绩效|履约)考核(?:办法|要求|标准)|'
+    r'(?:货物的?)?包装(?:和|与|、|及)(?:运输|发运及运输|标记)|'
+    r'(?:售后|技术)服务(?:(?:及|和|与)(?:质量责任|保修责任|质保|技术培训))?|'
+    r'质保(?:期|要求)?|保修(?:期|责任|要求)?|工程质量保修书)'
     r'(?::.*|\([^)]*\))?')
+PERFORMANCE_SECTION_BODY = re.compile(
+    r'(?:承包人|承包方|发包人|监理人|工程师|供应商|中标人|成交供应商|采购人|甲方|乙方|买方|卖方)'
+    r'[^。；;]{0,90}(?:应|须|必须|负责|不得|有权)|'
+    r'(?:完好率|亮灯率|合格率|达标率)[^。；;]{0,18}(?:\d|百分点)|'
+    r'(?:提前|不得超过|不少于|限于)[^。；;]{0,18}\d+\s*(?:小时|日|天|年)|'
+    r'(?:完成|组织|通过|进行|签署|申请|现场|重新|整体验收|验收合格)[^。；;]{0,22}'
+    r'(?:验收|报验|试车|复验|试验|交付|复工|检查)')
 PERFORMANCE_TIME = (
     r'(?:\d+(?:\.\d+)?|[一二三四五六七八九十两]+)(?:个)?(?:工作日|日历天|自然日|小时|分钟|天|日|月|年)'
     r'|(?:约定|规定)(?:的)?(?:时间|期限)|立即|第一时间')
@@ -76,6 +100,14 @@ TECHNICAL_CONTEXT = re.compile(
     r'售后|保修|质保|故障|报修|应急抢修|维修|工程现场|缺陷责任期|监理|技术服务')
 WARRANTY_START = re.compile(
     rf'验收(?:合格|通过)(?:之日起|后|起).{{0,30}}(?:{PERFORMANCE_TIME}).{{0,6}}(?:质量保证期|质保期|保修期)')
+SPECIFIC_PERFORMANCE = re.compile(
+    r'(?:发生|遇到)[^。；;]{0,32}(?:事故|险情)[^。；;]{0,65}(?:停止施工|停工|保护现场|立即上报)|'
+    r'(?:整改|修复)[^。；;]{0,40}(?:验收|检查)合格后(?:方可|方能|方准|才能)(?:复工|恢复施工)|'
+    r'(?:包装|装箱)[^。；;]{0,65}(?:防潮|防震|防锈|装箱明细单)|'
+    r'(?:送达|交付|发运)[^。；;]{0,45}(?:装箱明细单|质量检验证明|质量合格证)|'
+    r'(?:合同标的|货物|设备)[^。；;]{0,20}(?:随附|同时交付)[^。；;]{0,20}技术资料|'
+    r'技术资料[^。；;]{0,24}随(?:合同标的|货物|设备)[^。；;]{0,18}(?:交付|移交)|'
+    rf'验收(?:合格|通过)(?:后|之日起){PERFORMANCE_TIME}内[^。；;]{{0,8}}签署(?:项目)?验收书')
 MIXED_DELIVERY = re.compile(
     r'(?:提交|交付).{0,55}(?:月报|监测报告|研究报告|技术成果)|'
     r'(?:报告|成果).{0,30}(?:通过专家评审|经(?:考核)?验收)')
@@ -91,7 +123,7 @@ def performance_section(title):
 
 def compilation_evidence(text):
     for clause in re.split(r'[。；;|]', text):
-        match = (COMPILATION.search(clause) or BID_DESIGN_FOR_EVALUATION.search(clause)
+        match = (COMPILATION.search(clause) or BID_TECHNICAL_FORM.search(clause) or BID_DESIGN_FOR_EVALUATION.search(clause)
                  or BID_TECHNICAL_DISCLOSURE.search(clause))
         if match:
             return match[0]
@@ -104,7 +136,7 @@ def performance_evidence(text, path):
         return None
     mixed = ADMINISTRATIVE_SECTION.search(section_title(path[-1]))
     for clause in re.split(r'[。；;]', text):
-        match = (MIXED_DELIVERY if mixed else TECHNICAL_PERFORMANCE).search(clause)
+        match = SPECIFIC_PERFORMANCE.search(clause) or (MIXED_DELIVERY if mixed else TECHNICAL_PERFORMANCE).search(clause)
         if not mixed and not match:
             match = WARRANTY_START.search(clause)
         if not mixed and not match and TECHNICAL_CONTEXT.search(clause + location):
@@ -166,7 +198,7 @@ def position_categories(path):
 # Clear chapter titles directly establish a complete candidate. Generic locations
 # such as instructions, contracts and appendices still need local signals.
 DIRECT = {
-    'A': re.compile(r'(?:投标|响应)文件(?:的)?(?:内容及)?(?:格式|编制|组成|构成)|技术(?:标部分|文件)|编制说明|模板'),
+    'A': re.compile(r'(?:投标|响应)文件(?:的)?(?:相关|内容及)?(?:格式|编制|组成|构成)|技术(?:标部分|文件)|编制说明|模板'),
     'B': re.compile(r'评标|评审|评分|评定标|定标办法'),
     'C': re.compile(r'技术条款|技术(?:和服务)?要求|(?:项目|采购|服务)需求|需求书|技术规范'),
 }

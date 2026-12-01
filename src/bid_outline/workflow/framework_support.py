@@ -4,12 +4,14 @@ import re
 
 from bid_outline.model.directory_labels import fields, label_key, semantic_key, without_attachment_reference
 from bid_outline.model.text_directory import Heading, parse, paths
-from .directory_cleanup import DIVISION, NUMBERED, a_directory_scope, is_form, role
+from .directory_cleanup import (
+    DIVISION, NUMBERED, a_directory_scope, attachment_lines, display_wrapper, is_form, material_only, role,
+)
 from .directory_cleanup import clean_scope as clean_scope, excluded_scope_paths as excluded_scope_paths
 
 
-A_FORMAT_SECTION = re.compile(r'(?:(?:投标|响应)文件(?:的)?(?:技术部分)?(?:格式|模板)|'
-                              r'技术(?:标部分|标|部分|文件)(?:格式|模板)?|基本目录)$')
+A_FORMAT_SECTION = re.compile(r'(?:(?:投标|响应)文件(?:的)?(?:技术部分|内容及)?(?:格式|模板)|'
+                              r'技术(?:标部分|标|部分|文件)(?:格式|模板)?|基本目录|(?:第[一二三四五六七八九十\d]+章)?附件)$')
 PERSONNEL_LIST = re.compile(r'(?:投标人(?:拟投入本项目的)?)?项目组成员员?情况一览表')
 PEER = re.compile(r'^\s*([一二三四五六七八九十百]+|\d+)\s*[、．.]\s*(.+?)\s*$')
 
@@ -30,6 +32,71 @@ def numbered_peers(originals):
                 groups[section].setdefault(row[1], {}).setdefault(peer_label(row[2]), (row[2], source))
     return [items for group in groups.values() if len(group) >= 2 and all(len(v) == 1 for v in group.values())
             if (items := {number: next(iter(by_title.values())) for number, by_title in group.items()})]
+
+
+def annex_peers(originals):
+    groups = defaultdict(dict)
+    for record in originals:
+        source = record['source']
+        scope = next((part for part in source['section_path'] if A_FORMAT_SECTION.search(label_key(part))), None)
+        if not scope:
+            continue
+        for line in attachment_lines(record['text']):
+            title = re.sub(r'^[★▲※*]\s*', '', line.strip())
+            if not re.fullmatch(r'附件\s*\d+(?:[-－]\d+)*[：:、.\s]+\s*[^。；;！？\n]{2,60}', title):
+                continue
+            number = fields(title)['attachment_number']
+            key = tuple(number.split('-')[:-1])
+            group = groups[scope, key]
+            identity = label_key(title)
+            ref = {**source, 'quote': line.strip(), 'title': title}
+            group.setdefault(number, {}).setdefault(identity, ref)
+    return [peers for group in groups.values()
+            if len(peers := [next(iter(row.values())) for row in group.values() if len(row) == 1]) >= 2]
+
+
+def restore_annex_positions(roots, originals):
+    """Keep standalone source templates as siblings on the A side."""
+    changes = []
+    for group in annex_peers(originals):
+        current = list(paths(roots))
+        declared = {fields(ref['title'])['attachment_number'] for ref in group}
+        anchors = [node for _, node in current if fields(node.title).get('attachment_number') in declared]
+        if not anchors:
+            continue
+        siblings = roots[0].children if len(roots) == 1 and display_wrapper(roots[0].title, roots[0].children, originals) else roots
+        owners = {id(child): parent.children for _, parent in current for child in parent.children}
+        ordered = []
+        for ref in group:
+            title = ref['title']
+            if role(title) == 'nontechnical' or material_only(title, originals, a_format=True):
+                continue
+            candidates = [(path, node) for path, node in current if matches(node.title, title)]
+            if len(candidates) == 1:
+                path, node = candidates[0]
+                holder = owners.get(id(node), roots)
+                if holder is not siblings and not any(
+                        matches(part, peer['title']) for part in path[:-1] for peer in group):
+                    continue
+                if holder is not siblings or node.title != title:
+                    changes.append({'action': 'restore_annex_position', 'before': path, 'record': ref})
+                if holder is not siblings:
+                    holder[:] = [child for child in holder if child is not node]
+                node.title = title
+                ordered.append(node)
+            elif not candidates and not fields(title).get('condition') and (
+                    role(title) in {'technical', 'form'} or is_form(title, originals)):
+                ordered.append(Heading(title))
+                changes.append({'action': 'restore_missing_annex', 'record': ref})
+        present = {id(node) for node in ordered}
+        slots = [i for i, node in enumerate(siblings) if id(node) in present]
+        if slots:
+            if any(siblings[i] is not node for i, node in zip(slots, ordered)):
+                changes.append({'action': 'restore_annex_order', 'records': group})
+            for i, node in zip(slots, ordered):
+                siblings[i] = node
+            siblings[slots[-1] + 1:slots[-1] + 1] = ordered[len(slots):]
+    return changes
 
 
 def restore_numbered_peers(roots, originals):
@@ -190,6 +257,16 @@ def format_basis(organized, originals):
         if NUMBERED.match(hit['quote']):
             result.append([{'path': [hit['title']], 'title': hit['title'], 'sources': named_personnel,
                             'basis': hit['element_ids'], 'structure': 'explicit_peers'}])
+    organized_titles = [node.title for item in organized for _, node in paths(parse(item['text'], allow_flat=True).roots)]
+    for group in annex_peers(originals):
+        if any(fields(title).get('attachment_number') and matches(title, ref['title'])
+               for title in organized_titles for ref in group):
+            result.append([{'path': [ref['title']], 'title': ref['title'], 'sources': [ref],
+                            'basis': ref['element_ids'], 'structure': 'annex_peers'}
+                           for ref in group if role(ref['title']) != 'nontechnical' and
+                           not material_only(ref['title'], originals, a_format=True) and (
+                               role(ref['title']) in {'technical', 'form'} or is_form(ref['title'], originals)
+                               or any(matches(title, ref['title']) for title in organized_titles))])
     strong = [r for group in result for r in group if r['structure']]
     return [[r for r in group if r['structure'] or not any(
         semantic_key(r['title']) == semantic_key(s['title']) and r['path'] != s['path'] and
@@ -320,7 +397,7 @@ def bound_formats(roots, inventories):
             return True
         if path and record.get('structure') == 'section_list' and len(wanted) == len(path) + 1:
             return role(wanted[0]) == 'technical_container' and all(matches(a, b) for a, b in zip(path, wanted[1:]))
-        return (len(path) == 2 and len(wanted) == 1 and record.get('structure') == 'explicit_peers' and
+        return (len(path) == 2 and len(wanted) == 1 and record.get('structure') in {'explicit_peers', 'annex_peers'} and
                 DIVISION.fullmatch(label_key(NUMBERED.sub('', path[0]))) is not None and matches(path[1], wanted[0]))
     for path, _ in paths(roots):
         meaningful = tuple(t for t in path if role(t) != 'shell')
