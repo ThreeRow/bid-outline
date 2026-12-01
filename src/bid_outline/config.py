@@ -36,6 +36,8 @@ class AppConfig(BaseModel):
     extraction_mode: Literal['direct', 'anchors'] = 'direct'
     directory_assistance: bool = True
     directory_route: Literal['standard', 'writeup'] = 'standard'
+    directory_revision_route: Literal['none', 'legacy_review_revise', 'sequential', 'reference_tree'] = 'none'
+    reference_tree_a1_fallback: bool = True
     local_context_chars: int = Field(1200, gt=0)
     stop_after: Literal['candidates', 'organized', 'framework', 'technical', 'analyzed', 'expanded', 'draft',
                         'evaluation', 'merged', 'supplemented', 'directory'] = 'directory'

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any, TypeVar
@@ -22,6 +23,14 @@ def now() -> str:
 def identity(prefix: str, value: Any) -> str:
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()
     return prefix + hashlib.sha256(encoded).hexdigest()[:20]
+
+
+def artifact_refs(data):
+    if isinstance(data, dict):
+        return [ref for value in data.values() for ref in artifact_refs(value)]
+    if isinstance(data, (list, tuple)):
+        return [ref for value in data for ref in artifact_refs(value)]
+    return [data] if isinstance(data, str) and re.fullmatch(r'a-[0-9a-f]{64}', data) else []
 
 
 def dump(value: Any) -> Any:

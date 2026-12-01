@@ -4,6 +4,7 @@ The service accepts a single text query, not role-separated chat messages.
 The conversion below is explicit, deterministic, and retained in wire audit.
 """
 import asyncio
+import json
 import os
 import time
 
@@ -56,7 +57,7 @@ class TrainModelClient:
             # request['max_tokens'] is only the executor's generation reserve
             # (and OpenAI output cap), not this service parameter.
             'max_tokens': self.config.service_context_tokens,
-            'res_type': 'str',
+            'res_type': 'json' if request.get('_output_protocol') == 'json-object-v1' else 'str',
             'level': self.config.train_level,
             'enable_thinking': int(self.config.thinking_for(request.get('_task_type'))),
         }]}
@@ -100,13 +101,12 @@ class TrainModelClient:
         else:
             await audit('train.ticket.json', ticket)
         body = await self.poll_body(ticket, audit)
-        return self._response(body, ticket)
+        return self._response(body, ticket, json_output=request.get('_output_protocol') == 'json-object-v1')
 
     async def poll_body(self, ticket, audit, *, shared=False):
         if getattr(self, 'batcher', None) is not None and ticket.get('batch_id'):
             terminal = self.batcher.root / ticket['batch_id'] / 'train.terminal.json'
             if terminal.exists():
-                import json
                 body = json.loads(terminal.read_text())
                 await audit('train.terminal.json', body)
                 return body
@@ -144,7 +144,7 @@ class TrainModelClient:
             await asyncio.sleep(min(self.config.train_poll_interval_seconds, max(0, deadline-time.monotonic())))
 
     @staticmethod
-    def _response(body, ticket):
+    def _response(body, ticket, *, json_output=False):
         rows = body.get('data')
         if not isinstance(rows, list):
             raise TrainClientError('terminal train response missing data list', raw=body)
@@ -156,9 +156,11 @@ class TrainModelClient:
         if len(selected) != 1:
             raise TrainClientError('train result must contain exactly one matching query id', raw=body)
         item = selected[0]
-        if item.get('is_success') is not True or not isinstance(item.get('answer'), str):
+        answer = item.get('answer')
+        if json_output and isinstance(answer, (dict, list)):
+            answer = json.dumps(answer, ensure_ascii=False)
+        if item.get('is_success') is not True or not isinstance(answer, str):
             raise TrainClientError('train item failed or answer is not text', raw=body)
-        answer = item['answer']
         reasoning = item.get('reasoning_content', item.get('reasoning'))
         finish = item.get('finish_reason') or 'stop'
         # Only a leading, explicitly delimited thinking block is separated.

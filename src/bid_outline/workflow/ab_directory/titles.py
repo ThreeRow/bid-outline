@@ -16,6 +16,10 @@ ANNEX_PREFIX = re.compile(r'^附件\s*[0-9０-９]+(?:\s*[-－—–.]\s*[0-9０
 ANNEX_HEADING = re.compile(r'^附件\s*\d+(?:[-－]\d+)*\s*[：:、.\s]+\s*[^。；;！？\n]{2,60}$')
 ANNEX_CITATION = re.compile(r'\s*[（(]\s*依据\s*附件\s*(\d+(?:[-－]\d+)*)\s*格式\s*[）)]$')
 FORMAT_SCOPE = re.compile(r'格式|附件|模板|基本目录')
+CONTROL = re.compile(r'\s*/no_think\s*$', re.I)
+CHAPTER_REFERENCE = re.compile(
+    r'^第[一二三四五六七八九十百\d]+章\s*(?:评标标准|评审标准|评标办法|招标条款|采购需求|技术要求)'
+    r'\s*(?:要求|规定|所列|所述|中|的)')
 
 
 def split_sequence(title):
@@ -31,6 +35,20 @@ def split_sequence(title):
                 return None, title, None
             return marker, remainder, None
     return None, title, None
+
+
+def strip_display_sequence(title, *, confirmed_marker=None):
+    """Remove an explicit list counter without treating a reference or model as one."""
+    marker, body, family = split_sequence(title)
+    if not marker:
+        return title
+    if marker == confirmed_marker:
+        return body
+    if family or marker.startswith('第'):
+        return title
+    if re.search(r'[、．.）)]$', marker) or re.fullmatch(r'\d+(?:[.．]\d+)+', marker):
+        return body
+    return title
 
 
 def _citation(title):
@@ -72,14 +90,19 @@ def source_titles(records):
     return annexes, counters, standalone, markers_by_title
 
 
-def title_annotations(roots, records, *, previous=None, fixed=None):
+def title_annotations(roots, records, *, previous=None, fixed=None, preserve_chapter_references=False):
     annexes, counters, standalone, markers_by_title = source_titles(records)
     previous, fixed = previous or {}, fixed or {}
     counts = Counter()
 
+    def parts(raw):
+        if preserve_chapter_references and CHAPTER_REFERENCE.match(raw):
+            return None, raw, None
+        return split_sequence(raw)
+
     def count(nodes):
         for node in nodes:
-            _, text, _ = split_sequence(_unwrap(node.title))
+            _, text, _ = parts(_unwrap(node.title))
             text, _ = _citation(text)
             counts[normalized(fields(text)['display_title'])] += 1
             count(node.children)
@@ -90,7 +113,7 @@ def title_annotations(roots, records, *, previous=None, fixed=None):
     def visit(nodes, prefix=(), path=()):
         local = defaultdict(set)
         for node in nodes:
-            marker, _, family = split_sequence(_unwrap(node.title))
+            marker, _, family = parts(_unwrap(node.title))
             if family:
                 local[family].add(normalized(marker))
         for ordinal, node in enumerate(nodes, 1):
@@ -99,7 +122,7 @@ def title_annotations(roots, records, *, previous=None, fixed=None):
             extra = fixed.get(id(node), {})
             if data is None or data['original_title'] != node.title or extra:
                 raw = _unwrap(node.title)
-                marker, title, family = split_sequence(raw)
+                marker, title, family = parts(raw)
                 data = {'original_title': node.title}
                 counter_evidence = counters.get((normalized(marker or ''), normalized(title)))
                 if family and not counter_evidence and len(local[family]) < 2:

@@ -48,6 +48,8 @@ class TextTask:
     stage: str
     render: Callable
     version: str
+    json_output: bool = False
+    parse_json: Callable | None = None
 
 
 class ModelExecutor:
@@ -165,6 +167,15 @@ class ModelExecutor:
     def _parse(self, task_type, response, inputs, *, local_text=False):
         if response.finish_reason != 'stop':
             raise OutputTruncated(f'unusable finish_reason: {response.finish_reason}')
+        local_task = getattr(self, 'text_tasks', {}).get(task_type)
+        if local_task and local_task.parse_json:
+            try:
+                value = local_task.parse_json(response.content)
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise ParseError(str(exc)) from exc
+            return {'text': json.dumps(value, ensure_ascii=False),
+                    'json': value, 'no_content': False,
+                    'fields': {}, 'records': {}, 'supplements': []}
         if local_text:
             text = response.content
             if not isinstance(text, str) or not text.strip():
@@ -225,9 +236,10 @@ class ModelExecutor:
         inputs = prepare_call_inputs(inputs)
         aliases = inputs.get('id_aliases', {})
         if local_task:
-            spec = TaskSpec(task_type, version=local_task.version, parser_version='plain-text-1')
+            spec = TaskSpec(task_type, version=local_task.version,
+                            parser_version='local-json-1' if local_task.parse_json else 'plain-text-1')
             messages = local_task.render(task_type, inputs, provider=self.config.provider)
-            protocol = 'text-v1'
+            protocol = 'json-object-v1' if local_task.json_output else 'text-v1'
         else:
             spec = get_spec(task_type)
             messages = render_task(task_type, inputs, view_version=self.config.prompt_view,
@@ -351,7 +363,10 @@ class ModelExecutor:
                 raise CallLimitExceeded('task or run total call limit reached')
             attempt_messages = list(messages)
             if correction:
-                if protocol == 'markdown-v1':
+                if protocol == 'json-object-v1':
+                    feedback = ('上一答复未通过 JSON 格式校验。请按原任务重新返回完整 JSON 对象，'
+                                '保留草稿中的栏目、层级和编写依据。')
+                elif protocol == 'markdown-v1':
                     from .markdown_directory import retry_guidance as markdown_retry
                     feedback = markdown_retry(correction[1])
                 else:
@@ -379,6 +394,8 @@ class ModelExecutor:
                 _task_type=task_type, _task_id=task_id, _fingerprint=fingerprint)
             if local_task:
                 request['_output_protocol'] = protocol
+            if protocol == 'json-object-v1' and self.config.provider == 'openai':
+                request['response_format'] = {'type': 'json_object'}
             thinking = self.config.thinking_for(task_type)
             if self.config.provider == 'openai' and thinking is not None:
                 request['chat_template_kwargs'] = {

@@ -2,6 +2,7 @@ from contextlib import closing
 
 from bid_outline.model.directory_labels import display_label, title_notes
 from bid_outline.model.text_directory import parse
+from bid_outline.workflow.ab_directory.scope import check_scope
 from bid_outline.workflow.directory_cleanup import inspect, material_only, material_requirements, versioned_actions
 from bid_outline.workflow.final_scope import parse_judgments
 from bid_outline.storage import ArtifactStore, RunRepository, VersionConflict
@@ -113,3 +114,61 @@ def test_draft_lifts_with_same_visible_title_leave_both_shells():
                (('目录', '服务方案'), {'node_id': 'd', 'parent_id': 'c', 'title': '服务方案'})]
     edits, pending = versioned_actions(outline, [{'path': [shell], 'action': '提升子项'} for shell in ('附件', '目录')])
     assert edits == [] and len(pending) == 2
+
+
+def test_navigation_removal_cannot_hide_a_protected_descendant():
+    text = '评分索引表\n  实施方案\n实施方案'
+    nodes = [
+        {'node_id': 'index', 'parent_id': None, 'order': 1, 'title': '评分索引表'},
+        {'node_id': 'protected', 'parent_id': 'index', 'order': 1, 'title': '实施方案'},
+        {'node_id': 'duplicate', 'parent_id': None, 'order': 2, 'title': '实施方案'},
+    ]
+    roots = parse(text, allow_flat=True).roots
+    edits, _, _ = inspect(nodes, roots, {}, [])
+    assert [(item['node_id'], item['action']) for item in edits] == [('index', 'remove')]
+    edits, _, _ = inspect(nodes, roots, {}, [], preserve_structure={'protected'})
+    assert edits == []
+
+
+def test_scope_matches_proof_to_its_product_row_and_package():
+    nodes = [
+        {'node_id': 'device', 'parent_id': None, 'order': 1, 'title': '室内交换设备（采购包1）'},
+        {'node_id': 'feature', 'parent_id': 'device', 'order': 1, 'title': '抗干扰能力响应'},
+        {'node_id': 'report', 'parent_id': 'feature', 'order': 1, 'title': '第三方检验报告'},
+    ]
+
+    def requirement(product, row, package):
+        text = f'{row} | {product}\n（1台） | 抗干扰能力须附第三方检验报告复印件，否则不得分。'
+        return {**record(text), 'context': ['序号 | 产品名称 | 技术需求', f'包号：{package}'],
+                'source': {'section_path': ['技术要求'], 'row': row}, 'evidence_id': f'ev_row{row}'}
+
+    matching = requirement('室内交换设备', 1, 1)
+    foreign = [requirement('室外交换设备', 2, 1), requirement('室内交换设备', 3, 2)]
+    edits, pending, *_ = check_scope(nodes, {'A': [], 'B': [], 'C': foreign})
+    assert not edits
+    assert {item['node_id'] for item in pending} == {'report'}
+
+    edits, _, retained, _, transfers, _ = check_scope(nodes, {'A': [], 'B': [], 'C': [matching, *foreign]})
+    remaining, _, _ = DirectoryHistory.preview_edits(nodes, edits)
+    assert [row['node_id'] for row in remaining] == ['device', 'feature']
+    assert [row['evidence_id'] for row in retained] == ['ev_row1']
+    assert transfers[0]['target_node_id'] == 'feature'
+    assert remaining[-1]['writing_basis_sources'] == ['ev_row1']
+
+
+def test_scope_preserves_technical_numbers_while_cleaning_title_annotations():
+    title = '1.1 1.1 现场测试（分值：5分）'
+    label = '1.1 现场测试（分值：5分）'
+    nodes = [
+        {'node_id': 'plan', 'parent_id': None, 'order': 1, 'title': '安装方案'},
+        {'node_id': 'test', 'parent_id': 'plan', 'order': 1, 'title': title,
+         'ab_title': {'original_title': title, 'display_title': label, 'match_title': label,
+                      'source_sequence': '1.1'}},
+        {'node_id': 'band', 'parent_id': 'plan', 'order': 2, 'title': '1.2 GHz频段响应'},
+    ]
+    sources = {'A': [], 'B': []}
+    edits, *_ = check_scope(nodes, sources)
+    remaining, _, _ = DirectoryHistory.preview_edits(nodes, edits)
+    assert [display_label(row) for row in remaining] == ['安装方案', '现场测试', '1.2 GHz频段响应']
+    assert remaining[1]['writing_basis'] == ['分值：5分']
+    assert not check_scope(remaining, sources)[0]

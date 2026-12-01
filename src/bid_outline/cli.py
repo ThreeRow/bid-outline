@@ -136,11 +136,24 @@ async def execute_ab_directory(args) -> dict:
     from .workflow.ab_directory.runner import ABDirectoryRunner
 
     directory = args.run.resolve()
-    loaded = StageArchive.read_input(args.stage_input)
-    basis = read_basis(loaded)
-    if directory.is_relative_to(Path(loaded['source_run'])):
+    review_run = args.command == 'ab-directory-review'
+    if review_run:
+        source = args.source_run.resolve()
+        confirmed = json.loads(args.confirmed.read_text(encoding='utf-8')) if args.confirmed else None
+        if args.confirmed and not isinstance(confirmed, dict):
+            raise ValueError('confirmed edits must be a JSON object')
+    else:
+        loaded = StageArchive.read_input(args.stage_input)
+        basis = read_basis(loaded)
+        source = Path(loaded['source_run'])
+    if directory.is_relative_to(source):
         raise ValueError('ab-directory requires a new run outside the source run')
     config = load_config(args.config)
+    sequential = not review_run and (args.sequential_revision or config.directory_revision_route == 'sequential')
+    review = not review_run and (args.review or config.directory_revision_route == 'legacy_review_revise')
+    reference_tree = not review_run and (args.reference_tree_revision or config.directory_revision_route == 'reference_tree')
+    if sum((sequential, review, reference_tree)) > 1:
+        raise ValueError('choose one directory revision route')
     with run_lock(directory):
         if any(entry.name != 'run.lock' for entry in directory.iterdir()):
             raise ValueError('ab-directory requires an empty run directory')
@@ -149,16 +162,45 @@ async def execute_ab_directory(args) -> dict:
             client = make_client(config, args.fake_responses)
             try:
                 runner = ABDirectoryRunner(directory, config, client, repository,
-                                           simulation=bool(args.fake_responses))
+                                           simulation=bool(args.fake_responses),
+                                           review=review, sequential=sequential, reference_tree=reference_tree)
             except BaseException:
                 await client.aclose()
                 raise
             try:
+                if review_run:
+                    return await runner.review_from_run(source, confirmed=confirmed)
                 return await runner.run(loaded, basis)
             finally:
                 await runner.aclose()
         finally:
             repository.close()
+
+
+async def execute_ab_writeup(args) -> dict:
+    from .workflow.ab_directory.writeup import run
+    from .workflow.text_runner import TextWorkflowRunner
+
+    source, directory = args.source_run.resolve(), args.run.resolve()
+    if directory.is_relative_to(source):
+        raise ValueError('ab-directory-writeup requires a new run outside the source run')
+    config = load_config(args.config)
+    with run_lock(directory):
+        if any(entry.name != 'run.lock' for entry in directory.iterdir()):
+            raise ValueError('ab-directory-writeup requires an empty run directory')
+        client = make_client(config, args.fake_responses)
+        try:
+            runner = TextWorkflowRunner(directory, config, client)
+        except BaseException:
+            await client.aclose()
+            raise
+        try:
+            result = await run(runner, source, simulation=bool(args.fake_responses))
+            return {key: result[key] for key in ('status', 'directory_version_artifact_id',
+                                                 'semantic_quality', 'simulation')} | {
+                'run': str(directory), 'exports': export_result(result, directory / 'exports')}
+        finally:
+            await runner.aclose()
 
 
 def doctor(args) -> dict:
@@ -221,6 +263,23 @@ def main(argv=None) -> int:
     ab.add_argument('--run', type=Path, required=True)
     ab.add_argument('--config', type=Path)
     ab.add_argument('--fake-responses', type=Path, help='预设文本响应 JSON，用于离线检查')
+    revision = ab.add_mutually_exclusive_group()
+    revision.add_argument('--review', action='store_true', help='对采用的候选目录运行五维 Review')
+    revision.add_argument('--sequential-revision', action='store_true',
+                          help='串行执行 A 结构、B 评分和范围润色修订')
+    revision.add_argument('--reference-tree-revision', action='store_true',
+                          help='使用上游 A/B 整理稿起草目录，以 JSON 成树并核对 B 评分内容')
+    review = sub.add_parser('ab-directory-review', help='从已结束的 A/B 运行审阅候选树或采用核实后的修订')
+    review.add_argument('--source-run', type=Path, required=True)
+    review.add_argument('--run', type=Path, required=True)
+    review.add_argument('--config', type=Path)
+    review.add_argument('--fake-responses', type=Path, help='预设文本响应 JSON，用于离线检查')
+    review.add_argument('--confirmed', type=Path, help='绑定到源候选版本的已核实修订')
+    writeup = sub.add_parser('ab-directory-writeup', help='从已定稿的 A/B 目录运行 C 原文补写')
+    writeup.add_argument('--source-run', type=Path, required=True)
+    writeup.add_argument('--run', type=Path, required=True)
+    writeup.add_argument('--config', type=Path)
+    writeup.add_argument('--fake-responses', type=Path, help='预设文本响应 JSON，用于离线检查')
     for name in ("status", "export"):
         command = sub.add_parser(name)
         command.add_argument("--run", type=Path, required=True)
@@ -230,8 +289,10 @@ def main(argv=None) -> int:
     try:
         if args.command in {"run", "resume"}:
             result = asyncio.run(execute(args))
-        elif args.command == 'ab-directory':
+        elif args.command in {'ab-directory', 'ab-directory-review'}:
             result = asyncio.run(execute_ab_directory(args))
+        elif args.command == 'ab-directory-writeup':
+            result = asyncio.run(execute_ab_writeup(args))
         elif args.command == "doctor":
             result = doctor(args)
         else:
@@ -255,7 +316,8 @@ def main(argv=None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 2 if result.get("status") in {"incomplete", "completed_with_issues"} else (1 if result.get("status") == "failed" else 0)
     except KeyboardInterrupt:
-        print("已取消，留存记录可在运行目录查看。" if args.command == 'ab-directory'
+        print("已取消，留存记录可在运行目录查看。" if args.command in {
+            'ab-directory', 'ab-directory-review', 'ab-directory-writeup'}
               else "已取消；可使用 resume 恢复。", file=sys.stderr)
         return 130
     except (ValueError, RuntimeError, OSError, sqlite3.Error, httpx.HTTPError, ExceptionGroup) as exc:

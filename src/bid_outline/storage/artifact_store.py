@@ -1,5 +1,6 @@
 """Content-addressed files with atomic, non-overwriting publication."""
 
+import errno
 import hashlib
 import json
 import os
@@ -38,12 +39,34 @@ class ArtifactStore:
             os.link(temporary, destination)  # atomic publication without overwrite
         except FileExistsError:
             self.get(aid)
+        self._sync_directory()
+        return aid
+
+    def _sync_directory(self):
         fd = os.open(self.directory, os.O_RDONLY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
-        return aid
+
+    def import_envelope(self, source, artifact_id):
+        """Import verified immutable data, sharing the file on the same filesystem."""
+        envelope = source.envelope(artifact_id)
+        name = artifact_id + '.json'
+        try:
+            os.link(source.directory / name, self.directory / name)
+        except FileExistsError:
+            self.envelope(artifact_id)
+        except OSError as exc:
+            if exc.errno not in {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK}:
+                raise
+            copied = self.put(envelope['kind'], envelope['data'], parents=envelope['parents'],
+                              task_id=envelope['task_id'])
+            if copied != artifact_id:
+                raise ValueError('imported artifact identity changed')
+        else:
+            self._sync_directory()
+        return envelope
 
     def get(self, artifact_id) -> dict:
         """Return artifact data after validating its ID and file content hash."""

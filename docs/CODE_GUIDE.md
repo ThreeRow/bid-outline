@@ -25,6 +25,76 @@ PYTHONPATH=src python -m bid_outline ab-directory \
 
 `workflow/ab_directory/titles.py` 在树采用时生成 `ab_title`，记录原标题、匹配标题、显示标题、序号及可核实的附件、列项证据。固定表恢复和范围清理后，存续节点沿 ID 保留这些信息。`stages/directory_updates/` 的版本目录提供 `directory_view.txt`，用缩进查看该版本；`DirectoryVersions.render()` 也可按需生成编号视图。流程输出 `directory_numbered.txt` 供人工查看，`directory_for_c.md` 用完整 Markdown 标题表达同一棵树，供后续 C 补写接入。两份文件均对应 `tree.json` 的版本，`directory.txt` 保留该树的原始节点标题。
 
+### 目录 Review 和 Revise
+
+`ab-directory --review` 在主观维度补齐后冻结候选树，逐项执行五维 Review。也可从已有 A/B 运行单独启动 Review，不重跑生成。两种入口都写 `review_input.json` 和 `review.json`，记录候选版本、节点与证据映射、各维度对应的资料范围、问题和调用状态。
+
+Review 从该运行的 `ab_directory_basis` 读取 `organized` 检查点已采用的整理稿。A 指定格式读取 A，B 评分读取 B，范围与原义读取 A/B，结构保真读取转换前目录草稿。采用 C 起草后，范围与原义还可读取 C 整理稿。`review_input.json` 的 `organized` 记录整理稿来源，`evidence` 是供人工核实及 Revise 引用的原文索引。
+
+```bash
+bid-outline ab-directory-review --source-run <生成运行> --run <审阅运行> --config <配置>
+bid-outline ab-directory-review --source-run <审阅运行> --run <修订运行> --config <配置> --confirmed <核实意见.json>
+```
+
+首轮由人工核实意见。确认文件的 `version` 对应 `review_input.json` 中的版本，`edits` 列出有明确证据和位置的修订。例如：
+
+```json
+{
+  "version": "<候选版本>",
+  "edits": [
+    {
+      "action": "add",
+      "parent": null,
+      "after": null,
+      "title": "概述",
+      "basis": [{"ref": "A", "quote": "概述"}],
+      "issues": ["format:1"]
+    }
+  ]
+}
+```
+
+`node`、`parent`、`after` 可用节点引用或稳定节点 ID。`parent: null` 表示一级栏目，`after: null` 表示放在首位。`add` 需要 `parent`、`after`、`title`，`move` 需要 `node`、`parent`、`after`，`rename` 需要 `node`、`title`。`remove` 只删除叶子，`lift` 移出当前标题并原位提升直接子项，`retain` 把依据登记给指定节点，这三种都需要 `node`。`basis` 可引用 `A`、`B` 或适用时的 `C` 整理稿，`D` 代表转换前草稿。需要原文核实的修订可显式填写 `review_input.json` 中的原文证据代号或证据 ID。`quote` 必须与所引资料的文字一致。可选的 `issues` 用 `维度:序号` 关联 Review 原答中已核实的问题。
+
+Revise 读取带批注的全树并返回 JSON，程序按已核实的结构改动核对完整树后提交版本。`revise.json` 记录采用或拒绝原因、源版本、目标版本及保留给写作者的依据。确认文件只有 `retain` 时，依据随节点 ID 存档，沿用已有目录版本。测试可用 `--fake-responses` 回放 Review 和 Revise。 [Review 实现](../src/bid_outline/workflow/ab_directory/review.py) · [Revise 实现](../src/bid_outline/workflow/ab_directory/revise.py)
+
+### 串行修订路线
+
+`ab-directory --sequential-revision` 或配置 `"directory_revision_route": "sequential"` 启用。程序先恢复固定表、清理范围，再依次运行 A 指定结构校正和 B 评分内容补足。只有相应整理稿存在时才调用该轮。B 轮后按需补齐主观维度，再做范围与标题润色。全树作为每轮的输入，每轮先生成普通文本草稿，再以 JSON 模式转换。当前版本通过校验后才交给下一轮。
+
+```bash
+bid-outline ab-directory --stage-input <organized检查点> \
+  --run <新运行目录> --sequential-revision --config <配置>
+```
+
+`stages/ab_directory/sequential/` 保存各轮草稿、格式输入输出、候选、校验和采用记录。既有的 `calls/` 保存模型调用及原答。A 或 B 轮失败时停止后续模型轮次。三轮的所有正常结束路径均基于最后采用的版本完成范围和固定表复核。被拒轮次的输入和输出版本一致，收尾编辑另存为目录版本。`scope.json` 中的 `archived_administrative_requirements` 保留移出技术树的纯商务栏目说明。`writing_basis.json` 按最终树的节点 ID 汇总各轮编写依据和程序保留的提交义务，供 C 补写使用。
+
+`validation.json` 区分明确的转换损失（`failure_kind: conversion`）、违反版本保护规则（`failure_kind: revision_constraints`）和待核的草稿线索（`pending`）。草稿只用于核对可确认的标题、层级、次序和依据。同缩进的普通编号可用于核对同级次序，若无法确认父级则记待核。候选仍进入版本校验，归属无法核实的新依据留在草稿和原始转换结果中。可确认的展示序号或空白差异沿用已采用的正式标题。
+
+### 草稿与 JSON 成树路线
+
+沿用入口 `--reference-tree-revision` 或配置 `"directory_revision_route": "reference_tree"`。从 `organized` 检查点读取上游 A、B 整理稿，按实际可用的材料选择 A+B、仅 A 或仅 B 的初始草稿提示词。程序省去已登记的固定表标题，成树后按原文证据恢复空叶。初始生成和 B 评分补足共用同一份 B 输入。
+
+```bash
+bid-outline ab-directory --stage-input <organized检查点> \
+  --run <新运行目录> --reference-tree-revision --config <配置>
+```
+
+初始生成经普通草稿和原生 JSON 转换成树。初始成树失败时可执行一次 A1 核对和重新成树，配置 `reference_tree_a1_fallback` 默认启用。上游未确认 A/B 实质主干时由 C 起草。采用初始目录后，程序核对栏目用途，有 B 依据时运行一轮评分补足。程序把当前树中与 A 一致的名称及已识别的指定表单位置供 B 轮参考。合法非空的 B 候选可采用，结构差异记入审计，能唯一对应的栏目继承节点身份与编写依据。B 转换失败时沿用最后采用版，继续补齐主观维度、复核范围和固定表。
+
+初始成树后和 B 轮收尾时，`scope.py` 核对商务手续、说明、占位、证明材料和标题附注。移出前检查子树和依据归属，保护原文指定的技术栏目、固定表和实质子项。能确认归属的要求及证据 ID 与对应的清理动作一并写入目录版本。用途或归属未确认的节点原位保留。`scope.json` 记录末次动作、移出的说明、依据迁移及待核项。两次的完整审计可沿 `result.json` 中 `sequential.pre_scope` 和 `sequential.post_scope` 的产物 ID 查询。初始审阅稿见 `sequential/pre_scope/scope_review.txt`，末次见 `scope_review.txt`，均在核对前目录上标出 `【非范围】`、`【提升子项】` 和 `【待核】`。
+
+`stages/ab_directory/input.json` 中的 `model_materials` 保存生成输入，`reference_generation/` 保存初始草稿和 JSON，`sequential/b/validation.json` 记录 B 轮审计。最终 `tree.json`、`directory_for_c.md` 和 `writing_basis.json` 沿用同一版本。
+
+### 从 A/B 定稿补写 C
+
+```bash
+bid-outline ab-directory-writeup --source-run <A/B定稿运行目录> \
+  --run <新运行目录> --config <配置>
+```
+
+独立入口导入来源运行最终采用的固定树和同次运行的 C 定位证据。每批使用已有 `G07-C-WRITEUP` 提示词和 Markdown 协议，按原文顺序合并能唯一挂回节点的正文。`exports/directory_writeup.json` 在原节点上保留 `writing_basis`、来源及新增的 `writing_notes`。`directory_writeup.md` 按固定树层级展示完整目录和各节点下的 C 补写内容，固定表和空节点只显示标题。失败批次和无法挂接的回复可在结构化结果的 `pending` 中查看。
+
 ## 既有整体流程
 
 第 43 号路线在 `OverallRunner.draft` 接入。`prepare_c_directory` 先清理 B 展开后的目录，再按配置进入常规 G07-C 或固定树补写。`workflow/writeup_source.py` 负责原文和预算内分批，`workflow/directory_writeup.py` 执行批次并按源序回填，`model/markdown_writeup.py` 按固定树匹配标题和正文。启用方式和验收范围见 [43 号实施文档](43_Markdown目录补写与Expand对接实施.md)。

@@ -440,11 +440,17 @@ def versioned_actions(outline, actions):
     return list(edits.values()), pending
 
 
-def inspect(nodes, roots, sources, correspondences, judgments=None, *, classifications=None):
+def inspect(nodes, roots, sources, correspondences, judgments=None, *, classifications=None,
+            preserve_structure=(), deferred=()):
     """Return ID-based edits, focused candidates and unresolved decisions for one version."""
+    preserve_structure, deferred = set(preserve_structure), set(deferred)
     judgments = judgments or {}
     classifications = classifications or {}
     children, info, by_key = defaultdict(list), {}, defaultdict(list)
+    guarded_branches = set(preserve_structure)
+    for node in reversed(nodes):
+        if node['node_id'] in guarded_branches:
+            guarded_branches.add(node['parent_id'])
     for node in nodes:
         children[node['parent_id']].append(node)
     for siblings in children.values():
@@ -541,15 +547,19 @@ def inspect(nodes, roots, sources, correspondences, judgments=None, *, classific
             protected = bool(entry['protected'] or entry['positive'])
             inside_form = entry['kind'] == 'form' or entry['form_child']
             presentation = bool(COVER.fullmatch(key) or NAVIGATION.fullmatch(key)) and not inside_form
+            pure_admin = classification == 'pure_admin' and not inside_form
             explicit_admin = bool(NONTECH_SUBMITTAL.fullmatch(key)) and not inside_form
             ordinary_admin = entry['kind'] == 'nontechnical' or bool(ADMIN.fullmatch(key) or A_NONTECH.fullmatch(key))
             if presentation:
                 protected = False  # Required packaging remains in the source, outside the technical work tree.
+            elif pure_admin:
+                protected = bool(entry['positive'])
             elif explicit_admin:
                 protected = any('B 评分证明' in evidence for evidence in entry['positive']) or any(
                     any(role(NUMBERED.sub('', part)) == 'technical_container' and '商务' not in part
                         for part in record['path'][:-1]) for record in node.get('format_evidence', []))
-            admin = (ordinary_admin or explicit_admin or presentation or classification == 'admin') and not inside_form
+            admin = (ordinary_admin or explicit_admin or pure_admin or presentation or
+                     classification == 'admin') and not inside_form
             technical = entry['kind'] in {'technical', 'form', 'technical_container'}
             contextual = inherited_admin and bool(CONTEXTUAL.fullmatch(key))
             document_shell = bool(DOCUMENT_ROOT.fullmatch(label_key(title))) and parent is None
@@ -563,6 +573,12 @@ def inspect(nodes, roots, sources, correspondences, judgments=None, *, classific
                 not admin or any('B 评分证明' in reason for reason in entry['positive'])) and (
                 classification == 'material' or material_only(title, all_records))
             child_outcomes = visit(node_id, (admin or contextual) and not protected and key != '政府采购政策', real_material)
+            if node_id in preserve_structure or node_id in deferred:
+                if node_id in preserve_structure and (admin or real_material or shell):
+                    pending.append({'node_id': node_id, 'path': list(entry['path']),
+                                    'reason': '清理需要保留指定结构或迁移已有编写依据'})
+                outcomes.append({'delete': False, 'node': node, 'children': child_outcomes})
+                continue
             if all(child['delete'] or child.get('material_detail') for child in child_outcomes) and real_material:
                 materials = [entry['path'], *(path for child in child_outcomes for path in child.get('materials', []))]
                 outcomes.append({'delete': True, 'node': node, 'reason': '真实证明材料栏目', 'materials': materials})
@@ -576,7 +592,8 @@ def inspect(nodes, roots, sources, correspondences, judgments=None, *, classific
             elif not inside_form and REPORT.search(key) and key.endswith('报告') and not authored_report(title, source_texts):
                 pending.append({'node_id': node_id, 'path': list(entry['path']),
                                 'reason': '尚未确认报告是已有证明或需编写的交付件'})
-            if NAVIGATION.fullmatch(key) and not inside_form and child_outcomes:
+            if (NAVIGATION.fullmatch(key) and node_id not in guarded_branches and not inside_form and child_outcomes
+                    and not any(item['node']['node_id'] in deferred for item in child_outcomes)):
                 def shape(item):
                     return (semantic_key(item['title']), tuple(shape(child) for child in children[item['node_id']]))
                 siblings = {shape(sibling) for sibling in children[parent] if sibling is not node}
@@ -611,9 +628,13 @@ def inspect(nodes, roots, sources, correspondences, judgments=None, *, classific
                                                    for cat, rec in records]})
                 elif decision['decision'] != 'keep':
                     pending.append({'node_id': node_id, 'path': list(entry['path']), 'reason': decision['reason']})
-            outcomes.append({'delete': False, 'node': node, 'children': child_outcomes,
-                             'lift': (shell or (explicit_admin or presentation or classification == 'admin') and not protected)
-                             and bool(child_outcomes) and not all_admin and not inside_form,
+            lift = ((shell or (explicit_admin or pure_admin or presentation or classification == 'admin')
+                     and not protected) and bool(child_outcomes) and not all_admin and not inside_form)
+            if lift and any(item['node']['node_id'] in guarded_branches for item in child_outcomes):
+                pending.append({'node_id': node_id, 'path': list(entry['path']),
+                                'reason': '提升子项会移动需保留的栏目'})
+                lift = False
+            outcomes.append({'delete': False, 'node': node, 'children': child_outcomes, 'lift': lift,
                              'lift_reason': '技术分部穿透，保留原格式出处' if division else '已识别的目录或通用提交外壳'})
         return outcomes
 

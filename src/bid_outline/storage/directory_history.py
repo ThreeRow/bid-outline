@@ -229,7 +229,8 @@ class DirectoryHistory:
                         inherited = {key: matches[0][key] for key in ('title_notes', 'display_title',
                                      'material_requirement', 'hide_in_directory', 'independent_form',
                                      'format_specified', 'format_evidence', 'format_evidence_ids',
-                                     'fixed_form_id', 'ab_title')
+                                     'fixed_form_id', 'ab_title', 'writing_basis',
+                                     'writing_basis_sources')
                                      if key in matches[0]}
                 else:
                     node_id = identity('dn_', [record['update_id'], parent_id, order, node.title])
@@ -252,21 +253,12 @@ class DirectoryHistory:
                 'ambiguous_correspondence': ambiguous,
                 'renamed': {node_id: title for node_id, title in renames.items() if node_id in reused}}}
 
-    def edit(self, stream, update_key, source_artifact_id, *, expected_parent, edits):
-        """Commit program decisions against an immutable tree, retaining surviving IDs."""
-        key = identity('du_', [stream, update_key])
-        signature = identity('input_', [source_artifact_id, expected_parent, edits])
-        previous = self.update(key)
-        if previous:
-            if previous['signature'] != signature:
-                raise ValueError('directory update identity reused with different inputs')
-            return self._publish(previous)
-        old = self.artifacts.get(expected_parent)
-        if old['stream'] != stream:
-            raise ValueError('directory edit belongs to another stream')
-        by_id = {n['node_id']: n for n in old['nodes']}
+    @staticmethod
+    def preview_edits(nodes, edits, *, key=None):
+        """Check and project program edits without publishing a directory version."""
+        by_id = {n['node_id']: n for n in nodes}
         children = defaultdict(list)
-        for node in old['nodes']:
+        for node in nodes:
             children[node['parent_id']].append(node)
         actions = {}
         for edit in edits:
@@ -275,9 +267,23 @@ class DirectoryHistory:
                 raise ValueError('unknown node or duplicate directory action')
             if (action not in {'remove', 'lift', 'annotate', 'append'} or
                     (action == 'annotate' and set(edit['fields']) - {'title_notes', 'display_title', 'material_requirement',
-                                                                    'hide_in_directory', 'independent_form'}) or
+                                                                    'hide_in_directory', 'independent_form', 'ab_title',
+                                                                    'writing_basis', 'writing_basis_sources'}) or
                     (action == 'append' and (not edit['nodes'] or any(not n['title'].strip() or '\n' in n['title'] for n in edit['nodes'])))):
                 raise ValueError('invalid directory edit')
+            if action == 'annotate':
+                fields = edit['fields']
+                if 'ab_title' in fields:
+                    title = fields['ab_title']
+                    if (not isinstance(title, dict) or title.get('original_title') != by_id[node_id]['title'] or
+                            any(not isinstance(title.get(name), str) or not title[name].strip() or
+                                title[name].splitlines() != [title[name]]
+                                for name in ('display_title', 'match_title'))):
+                        raise ValueError('invalid directory title metadata')
+                for field in ('writing_basis', 'writing_basis_sources'):
+                    if field in fields and (not isinstance(fields[field], list) or any(
+                            not isinstance(value, str) or not value.strip() for value in fields[field])):
+                        raise ValueError('invalid directory writing basis')
             actions[node_id][action] = edit
         output, used, added, lifted = [], set(), [], []
 
@@ -323,6 +329,22 @@ class DirectoryHistory:
         visit()
         if set(actions) - used or not output:
             raise ValueError('directory edits target removed nodes or leave an empty directory')
+        return output, added, lifted
+
+    def edit(self, stream, update_key, source_artifact_id, *, expected_parent, edits):
+        """Commit program decisions against an immutable tree, retaining surviving IDs."""
+        key = identity('du_', [stream, update_key])
+        signature = identity('input_', [source_artifact_id, expected_parent, edits])
+        previous = self.update(key)
+        if previous:
+            if previous['signature'] != signature:
+                raise ValueError('directory update identity reused with different inputs')
+            return self._publish(previous)
+        old = self.artifacts.get(expected_parent)
+        if old['stream'] != stream:
+            raise ValueError('directory edit belongs to another stream')
+        output, added, lifted = self.preview_edits(old['nodes'], edits, key=key)
+        by_id = {node['node_id']: node for node in old['nodes']}
         depth, lines = {}, []
         for node in output:
             level = depth.get(node['parent_id'], 0)

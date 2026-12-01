@@ -3,7 +3,7 @@
 import json
 
 from bid_outline.export.markdown import write_atomic
-from bid_outline.model.text_directory import Directory, Heading
+from bid_outline.model.text_directory import Directory, Heading, render
 from bid_outline.storage.directory_history import identity
 
 from .fixed_forms import restore
@@ -23,10 +23,11 @@ def _positions(version):
 
 
 class DirectoryVersions:
-    def __init__(self, history, evidence_artifact_id):
+    def __init__(self, history, evidence_artifact_id, *, preserve_chapter_references=False):
         self.history = history
         self.artifacts = history.artifacts
         self.evidence_artifact_id = evidence_artifact_id
+        self.preserve_chapter_references = preserve_chapter_references
         catalog = self.artifacts.envelope(evidence_artifact_id)
         if catalog['kind'] != 'ab_source_evidence':
             raise ValueError('expected an A/B/C source evidence artifact')
@@ -43,13 +44,17 @@ class DirectoryVersions:
             raise ValueError('expected an A/B/C directory version')
         return version['data']
 
-    def adopt(self, source, candidate_id, tree):
-        annotations = title_annotations(tree.roots, self.a_records)
+    def adopt(self, source, candidate_id, tree, *, node_fields=None):
+        annotations = self._title_annotations(tree.roots)
+        for row in annotations:
+            row['fields'].update((node_fields or {}).get(tuple(row['position']), {}))
         return self.history.submit_validated(STREAM, source, candidate_id, tree, annotations=annotations)
 
     def restore_fixed_forms(self, version_id, registry_id, forms):
         children, node_ids, previous = {None: []}, {}, {}
-        for row in self.read(version_id)['nodes']:
+        version = self.read(version_id)
+        before = {row['node_id']: row for row in version['nodes']}
+        for row in before.values():
             node = Heading(row['title'])
             node_id = row['node_id']
             node_ids[id(node)] = node_id
@@ -63,6 +68,11 @@ class DirectoryVersions:
                   'actions': actions, 'pending': pending}
         if not actions:
             return result
+        if (render(roots) == version['text'] and annotations and
+                all(node in node_ids and all(before[node_ids[node]].get(key) == value
+                                              for key, value in values.items())
+                    for node, values in annotations.items())):
+            return {**result, 'actions': []}
 
         bindings = []
 
@@ -74,15 +84,39 @@ class DirectoryVersions:
                 collect(node.children, position)
 
         collect(roots)
-        fields = title_annotations(roots, self.a_records, previous=previous, fixed=annotations)
+        fields = self._title_annotations(roots, previous=previous, fixed=annotations)
         plan_id = self.artifacts.put('ab_fixed_form_plan', result, parents=[version_id, registry_id])
-        decision = self.history.submit_validated(STREAM, 'fixed_forms', plan_id, Directory(roots, []),
+        decision = self.history.submit_validated(STREAM, identity('fixed_forms_', [version_id, registry_id]),
+                                                 plan_id, Directory(roots, []),
                                                  expected_parent=version_id, bindings=bindings, annotations=fields)
         return {**result, 'output_version': decision['version_artifact_id'],
                 'plan_artifact_id': plan_id, 'decision_artifact_id': decision['decision_artifact_id']}
 
     def render(self, version_id, *, numbered=False, headings=False):
         return self.history.render_version(version_id, numbered=numbered, display=True, headings=headings)
+
+    def revise(self, expected_parent, revision_id, tree, bindings, node_fields=None):
+        old = {node['node_id']: node for node in self.read(expected_parent)['nodes']}
+        annotations = self._title_annotations(tree.roots)
+        fields = {tuple(row['position']): row['fields'] for row in annotations}
+        for position, extra in (node_fields or {}).items():
+            fields[tuple(position)] = {**fields.get(tuple(position), {}), **extra}
+        for binding in bindings:
+            node = old[binding['node_id']]
+            position = tuple(binding['position'])
+            current = fields[position]
+            if current['ab_title']['original_title'] == node['title']:
+                if 'ab_title' in node:
+                    current['ab_title'] = node['ab_title']
+                continue
+            # DirectoryHistory only handles inheritance when raw titles match.
+            for key in ('material_requirement', 'hide_in_directory', 'independent_form',
+                        'format_specified', 'format_evidence', 'format_evidence_ids', 'fixed_form_id'):
+                if key in node:
+                    current[key] = node[key]
+        annotations = [{'position': list(position), 'fields': value} for position, value in fields.items()]
+        return self.history.submit_validated(STREAM, identity('ab_revise_', [expected_parent, revision_id]),
+            revision_id, tree, expected_parent=expected_parent, bindings=bindings, annotations=annotations)
 
     def edit(self, step, *, expected_parent, edits, evidence_ids, reason):
         """Apply a reasoned plan to one version and publish its node-level changes."""
@@ -120,5 +154,9 @@ class DirectoryVersions:
     def _prepare_edit(self, edit):
         if edit['action'] != 'append':
             return edit
-        annotations = title_annotations([Heading(row['title']) for row in edit['nodes']], self.a_records)
+        annotations = self._title_annotations([Heading(row['title']) for row in edit['nodes']])
         return {**edit, 'nodes': [{**row, **meta['fields']} for row, meta in zip(edit['nodes'], annotations)]}
+
+    def _title_annotations(self, nodes, **options):
+        return title_annotations(nodes, self.a_records, preserve_chapter_references=self.preserve_chapter_references,
+                                 **options)

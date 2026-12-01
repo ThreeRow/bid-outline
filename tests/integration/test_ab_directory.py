@@ -19,17 +19,24 @@ from bid_outline.workflow.ab_directory.structure import check_fidelity, observe_
 from bid_outline.workflow.ab_directory.versions import DirectoryVersions
 
 
-def organized(directory, *, a=(), b=(), c=(), issues=(), stage='organized', original_a=()):
+def organized(directory, *, a=(), b=(), c=(), issues=(), stage='organized', original_a=(), original_b=(),
+              original_c=()):
     store = ArtifactStore(directory)
     elements = [
         {'element_id': f'e{i}', 'kind': 'table' if text.startswith('|') else 'paragraph',
          'order': i, 'text': text, 'section_path': ['投标文件格式', '技术标部分'],
          'source_ref': {'document_id': 'doc', 'element_ids': [f'e{i}']}}
-        for i, text in enumerate(original_a)
+        for i, text in enumerate([*original_a, *original_b, *original_c])
     ]
     document = store.put('document', {'document_id': 'doc', 'source_hash': 'fixture',
                                      'reader_name': 'fixture', 'elements': elements})
-    ranges = [{'category': 'A', 'range_id': 'a1', 'element_ids': [e['element_id'] for e in elements]}]
+    ranges = [{'category': 'A', 'range_id': 'a1', 'element_ids': [e['element_id'] for e in elements[:len(original_a)]]}]
+    if original_b:
+        ranges.append({'category': 'B', 'range_id': 'b1',
+                       'element_ids': [e['element_id'] for e in elements[len(original_a):len(original_a) + len(original_b)]]})
+    if original_c:
+        ranges.append({'category': 'C', 'range_id': 'c1',
+                       'element_ids': [e['element_id'] for e in elements[len(original_a) + len(original_b):]]})
     selection = store.put('selection', {'ranges': ranges}, parents=[document])
     (directory / 'manifest.json').write_text('{"status":"completed"}', encoding='utf-8')
     payload = {'state': {'organized': {

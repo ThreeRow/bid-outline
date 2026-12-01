@@ -4,8 +4,10 @@ from collections import Counter, defaultdict
 
 from bid_outline.model import markdown_writeup
 from bid_outline.model.budget import BudgetExceeded, TaskExecutionError
+from bid_outline.model.directory_labels import display_label
 from bid_outline.model.executor import OutputTruncated
 from bid_outline.model.text_tasks import TextMaterial, WRITEUP_TASK
+from .common import artifact_refs, bounded_map
 from .directory_cleanup import role
 from .deviation_forms import table_key
 from . import writeup_source
@@ -21,13 +23,21 @@ def source_references(value):
     return []
 
 
-def prepared_nodes(nodes):
+def prepared_nodes(nodes, *, adopted_labels=False, existing_basis=None):
     result = []
     for row in nodes:
         title = row['title'] if row.get('format_specified') else row.get('display_title', row['title'])
+        if adopted_labels:
+            title = display_label(row)
         node = {key: row[key] for key in ('node_id', 'parent_id', 'order', 'format_specified',
-                                         'title_notes', 'material_requirement', 'hide_in_directory') if key in row}
-        node.update(title=title, independent_form=bool(row.get('independent_form') or role(row['title']) == 'form'))
+                                         'title_notes', 'material_requirement', 'hide_in_directory',
+                                         'ab_title', 'fixed_form_id', 'format_evidence_ids',
+                                         'writing_basis', 'writing_basis_sources') if key in row}
+        node.update(title=title, independent_form=bool(row.get('independent_form') or row.get('fixed_form_id')
+                                                      or role(row['title']) == 'form'))
+        if existing_basis and (basis := existing_basis.get(row['node_id'])):
+            for field in ('writing_basis', 'writing_basis_sources'):
+                node[field] = list(dict.fromkeys([*row.get(field, ()), *basis.get(field, ())]))
         if title != row['title']:
             node['source_title'] = row['title']
         if row.get('format_evidence'):
@@ -55,31 +65,53 @@ def protected_nodes(outline):
     return ids, '\n'.join(paths)
 
 
-def pending_refs(runner, entry):
+def pending_refs(entry):
     keys = ('kind', 'task_type', 'node_id', 'path', 'paths', 'missing_paths', 'category',
             'scope', 'reason', 'error', 'batch_artifact_id', 'reply_artifact_id')
     records = [{**row, 'source': writeup_source.source_locator(row['source']),
-        'context_sources': [writeup_source.source_locator(ref) for ref in row['context_sources']]}
+        'context_sources': [writeup_source.source_locator(ref) for ref in row.get('context_sources', ())]}
         for row in entry.get('records', ())] if entry.get('kind') == 'material_requirement_pending' else []
     return {**{key: entry[key] for key in keys if key in entry},
             **({'records': records} if records else {}),
-            'artifact_ids': list(dict.fromkeys(runner.refs(entry))),
+            'artifact_ids': list(dict.fromkeys(artifact_refs(entry))),
             'sources': writeup_source.unique_sources(source_references(entry))}
 
 
 async def write(runner, baseline):
-    document = runner.extraction.index.document
-    document_id = runner.manifest['document_artifact_id']
-    version = baseline['directory_version_artifact_id']
-    nodes = prepared_nodes(runner.artifacts.get(version)['nodes'])
+    cleanup = runner.state['final_scope']
+    analyses = {category: [{key: item[key] for key in ('artifact_id', 'source_heading', 'processing_failed',
+                                                       'blocked', 'no_content') if key in item}
+                           | ({'text': item['text']} if not (item.get('processing_failed') or item.get('blocked')) else {})
+                           for item in items] for category, items in runner.state['analyses'].items()}
+    return await write_fixed(
+        runner, baseline['directory_version_artifact_id'], runner.manifest['document_artifact_id'],
+        runner.extraction.index.document, runner.extraction.selected,
+        requirements=runner.state.get('retained_material_requirements', ()), analyses=analyses,
+        pending=[*cleanup['pending'], *runner.state.get('material_requirement_pending', ())],
+        divisions=cleanup.get('divisions', ()))
+
+
+async def write_fixed(runner, version, document_id, document, selected, *, requirements=(), analyses=None,
+                      pending=(), divisions=(), adopted_labels=False, existing_basis=None):
+    nodes = prepared_nodes(runner.artifacts.get(version)['nodes'], adopted_labels=adopted_labels,
+                           existing_basis=existing_basis)
     outline = markdown_writeup.headings(nodes)
-    visible = [(path, node) for path, node in outline if not any(table_key(title) for title in path)]
+    hidden = set()
+    visible = []
+    for path, node in outline:
+        if (node['parent_id'] in hidden or table_key(node['title']) or
+                (adopted_labels and (node.get('hide_in_directory') or table_key(node.get('source_title', node['title']))))):
+            hidden.add(node['node_id'])
+        else:
+            visible.append((path, node))
     fixed_markdown = markdown_writeup.render(visible)
     markdown_supported = max((len(path) for path, _ in visible), default=0) <= 6
     protected, _ = protected_nodes(outline)
     visible_protected, protected_paths = protected_nodes(visible)
-    units = writeup_source.located_units(document, runner.extraction.selected, document_id)
-    requirements = runner.state.get('retained_material_requirements', [])
+    units = writeup_source.located_units(document, selected, document_id)
+    if adopted_labels and not units:
+        runner.unprocessed.append({'task_type': WRITEUP_TASK, 'category': 'C', 'kind': 'missing_c_source',
+                                   'reason': '来源运行没有可用于补写的 C 定位原文', 'parents': [document_id]})
     paths_by_id = {node['node_id']: path for path, node in outline}
     for row in requirements:
         if row['category'] == 'C' or row['node_id'] in protected:
@@ -147,7 +179,9 @@ async def write(runner, baseline):
                 'task_id': reply['task_id'], 'node_ids': list(notes)}, notes, diagnostics
 
     writing_notes, batch_records = defaultdict(list), []
-    for batch, bodies, diagnostics in await runner.extraction.parallel(one, enumerate(plan, 1)):
+    completed = await bounded_map(one, list(enumerate(plan, 1)),
+                                  workers=runner.config.workers, capacity=runner.config.queue_capacity)
+    for batch, bodies, diagnostics in completed:
         batch_records.append(batch)
         links = {key: batch[key] for key in ('batch_artifact_id', 'reply_artifact_id') if key in batch}
         if 'reason' in batch:
@@ -159,13 +193,6 @@ async def write(runner, baseline):
         for node_id, text in bodies.items():
             writing_notes[node_id].append({'text': text, **links})
 
-    cleanup = runner.state['final_scope']
-    pending = [*runner.issues, *runner.unprocessed, *cleanup['pending'],
-               *runner.state.get('material_requirement_pending', [])]
-    analyses = {category: [{key: item[key] for key in ('artifact_id', 'source_heading', 'processing_failed',
-                                                       'blocked', 'no_content') if key in item}
-                           | ({'text': item['text']} if not (item.get('processing_failed') or item.get('blocked')) else {})
-                           for item in items] for category, items in runner.state['analyses'].items()}
     by_node = defaultdict(list)
     for row in requirements:
         by_node[row['node_id']].append({**row, 'source': writeup_source.source_locator(row['source']),
@@ -174,11 +201,12 @@ async def write(runner, baseline):
                'nodes': [{**node, 'writing_notes': writing_notes[node['node_id']],
                           **({'proof_requirements': by_node[node['node_id']]} if node['node_id'] in by_node else {})}
                          for node in nodes],
-               'analyses': analyses,
+               'analyses': analyses if analyses is not None else {},
                'divisions': [{**item, 'sources': writeup_source.unique_sources(source_references(item['sources']))}
-                             for item in cleanup.get('divisions', [])],
-               'batches': batch_records, 'pending': [pending_refs(runner, entry) for entry in pending]}
+                             for item in divisions],
+               'batches': batch_records,
+               'pending': [pending_refs(entry) for entry in [*runner.issues, *runner.unprocessed, *pending]]}
     result = {'handoff': handoff}
     artifact_id = runner.artifacts.put('directory_writeup', result,
-                                       parents=list(dict.fromkeys(runner.refs(result))))
+                                       parents=list(dict.fromkeys(artifact_refs(result))))
     return {'artifact_id': artifact_id, **result}

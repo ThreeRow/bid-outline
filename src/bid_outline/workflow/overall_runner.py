@@ -20,7 +20,7 @@ from bid_outline.storage.runtime_source import capture_source
 from bid_outline.storage.stages import OVERALL_STAGES, StageArchive
 from .adaptive_text import AdaptiveText
 from .collaborative_runner import CollaborativeRunner
-from .common import identity, now
+from .common import artifact_refs, identity, now
 from .extraction import Extraction
 from .framework_support import bound_formats, format_basis, repair_format, restore_annex_positions
 from .stage4_evidence import (
@@ -58,14 +58,7 @@ def scope_actions(text, count):
 class OverallRunner(CollaborativeRunner):
     last_implemented = 'directory'
 
-    def refs(self, data):
-        if isinstance(data, dict):
-            return [x for v in data.values() for x in self.refs(v)]
-        if isinstance(data, (list, tuple)):
-            return [x for v in data for x in self.refs(v)]
-        if isinstance(data, str) and re.fullmatch(r'a-[0-9a-f]{64}', data):
-            return [data]
-        return []
+    refs = staticmethod(artifact_refs)
 
     def adopt(self, item, stage, *, allow_flat=False, allow_empty=False, renames=None):
         key = identity('overall_', [stage, item['artifact_id']])
