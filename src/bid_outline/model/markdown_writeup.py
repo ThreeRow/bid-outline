@@ -9,6 +9,7 @@ from .markdown_outline import HEADING
 FENCE = re.compile(r'^\s*(`{3,}|~{3,})(.*)$')
 EMPTY = re.compile(r'(?:[-*+]\s+)?[（(]?(?:无|略|无需(?:编写|撰写|补写|补充)|不适用)[）)]?[。.]?')
 UNFINISHED = re.compile(r'[,，、：:]$|(?:以及|并且|以及下列|还应|并按|应当)$')
+BODY_LABEL = re.compile(r'(原文要求|组织说明|写作说明|建议)\s*[：:]?')
 
 
 def headings(nodes):
@@ -27,6 +28,23 @@ def headings(nodes):
 
 def render(outline):
     return '\n'.join('#' * len(path) + ' ' + path[-1] for path, _ in outline)
+
+
+def fold_body_labels(blocks, by_path):
+    """Keep recognized prose labels inside an unambiguous fixed parent block."""
+    counts = Counter(path for path, _ in blocks)
+    result = []
+    for path, lines in blocks:
+        parent = path[:-1]
+        label = BODY_LABEL.fullmatch(path[-1])
+        if (label and path not in by_path and result and result[-1][0] == parent
+                and len(by_path.get(parent, ())) == counts[parent] == 1):
+            body = '\n'.join(lines).strip()
+            if body and not EMPTY.fullmatch(body):
+                result[-1][1].extend(['', f'**{label[1]}**', '', *lines])
+        else:
+            result.append((path, lines))
+    return result
 
 
 def parse(text, outline, protected):
@@ -60,12 +78,13 @@ def parse(text, outline, protected):
 
     if any(line.strip() for line in preamble):
         diagnostics.append({'kind': 'structure', 'reason': '回复含未归属标题的正文'})
-    expected = [path for path, _ in outline]
-    actual = [path for path, _ in blocks]
-    exact = expected == actual
     by_path = defaultdict(list)
     for path, node in outline:
         by_path[path].append(node)
+    blocks = fold_body_labels(blocks, by_path)
+    expected = [path for path, _ in outline]
+    actual = [path for path, _ in blocks]
+    exact = expected == actual
     occurrences = Counter(actual)
     if not exact:
         missing = Counter(expected) - occurrences

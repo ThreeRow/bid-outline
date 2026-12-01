@@ -36,3 +36,37 @@ def test_hierarchy_jump_cannot_place_text_in_the_previous_branch():
     notes, pending = markdown_writeup.parse(reply, outline(), set())
     assert notes == {'proof': '原句。'}
     assert any(entry.get('path') == ['项目实施', None, '证明'] for entry in pending)
+
+
+def test_body_labels_fold_into_unique_parent_without_losing_lists():
+    reply = ('# 项目实施\n\n总要求。\n## 原文要求：\n1. 第一项\n2. 第二项\n'
+             '## 组织说明\n分项作答。\n## 证明\n已有栏目正文。')
+    notes, pending = markdown_writeup.parse(reply, outline(), set())
+    assert notes == {
+        'root': '总要求。\n\n**原文要求**\n\n1. 第一项\n2. 第二项\n\n**组织说明**\n\n分项作答。',
+        'proof': '已有栏目正文。',
+    }
+    assert pending[0]['reason'] == '回复未完整照录固定目录'
+    assert len(pending) == 1
+
+
+def test_body_labels_do_not_bypass_ambiguity_or_protected_nodes():
+    reply = ('# 项目实施\n## 核验\n### 原文要求\n归属不明的正文。\n'
+             '## 技术响应表\n### 组织说明\n不可写入表单的正文。\n'
+             '## 未知标题\n### 建议\n不可转挂到其他栏目。')
+    notes, pending = markdown_writeup.parse(reply, outline(), {'form'})
+    assert notes == {}
+    assert {(entry['path'][-1], entry['reason']) for entry in pending if 'path' in entry} >= {
+        ('原文要求', '标题未知或位置有歧义'),
+        ('技术响应表', '表单或真实材料栏目仅保留标题'),
+        ('建议', '标题未知或位置有歧义'),
+    }
+
+
+def test_body_label_that_is_a_fixed_title_keeps_its_own_node():
+    root, *_ = outline()
+    child = (('项目实施', '原文要求'), {'node_id': 'requirements'})
+    notes, pending = markdown_writeup.parse(
+        '# 项目实施\n## 原文要求\n固定栏目的正文。', [root, child], set())
+    assert notes == {'requirements': '固定栏目的正文。'}
+    assert not pending
