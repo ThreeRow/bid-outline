@@ -1,7 +1,7 @@
 """Conservative paragraph/list context; ownership is never extended by context."""
 import re
 
-LIST_ITEM = re.compile(r'^\s*(?:\d+[.、)）]|[（(]?[一二三四五六七八九十]+[)）、.])')
+LIST_ITEM = re.compile(r'^\s*(?:\d+[.、)）]|[（(]?[一二三四五六七八九十]+[)）、.]|[⑴-⒇①-⑳])')
 CONDITION = re.compile(r'^\s*(?:仅|如果|若|当|在[^\n。；：:]{0,40}时)[^\n。；：:]*[\n。；：:]')
 
 

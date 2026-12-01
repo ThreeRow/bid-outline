@@ -67,6 +67,8 @@ class SectionBlocks:
                  'element_count': len(n.positions)} for n in self.nodes.values()]
 
     def matching(self, title, compact):
+        if title in self.nodes:
+            return [self.nodes[title]]
         return [node for node in self.nodes.values() if compact(title) in
                 (compact(' / '.join(node.path)), compact(node.path[-1]))]
 

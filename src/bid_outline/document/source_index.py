@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import re
 
 from bid_outline.domain import Document, DocumentElement
+from .location_rules import compact
 
 ITEM_START = re.compile(r'^\s*(?:序号\s*[:：]\s*[★☆▲△■]?\s*\d+|[★☆▲△■]?\s*\d+[、.．）)]|[（(]\d+[）)])')
 
@@ -35,8 +36,20 @@ class SourceIndex:
     def __init__(self, document):
         self.document = document
         self.ordered_elements = []
+        confirmed_titles = {compact(section['title']) for section in document.metadata.get('reader_sections', [])
+                            if section.get('title')}
         fallback = []
         for element in sorted(document.elements, key=lambda e: e.order):
+            words = element.source_ref.reader_ref.get('word_elements', [])
+            if (element.metadata.get('role') == 'toc' or element.metadata.get('is_toc')
+                    or (not element.section_path and element.kind == 'paragraph'
+                        and (any(word.get('is_toc') for word in words)
+                             or compact(element.text.strip()) in confirmed_titles))):
+                fallback = []
+                self.ordered_elements.append(element.model_copy(update={
+                    'section_path': [], 'metadata': {**element.metadata, 'is_toc': True},
+                }))
+                continue
             if element.section_path:
                 fallback = element.section_path
             elif element.kind == 'paragraph' and (element.metadata.get('role') in {'heading', 'title'} or
@@ -51,6 +64,8 @@ class SourceIndex:
         self.sections = []
         self.units = []
         for element in self.ordered_elements:
+            if element.metadata.get('is_toc'):
+                continue
             path = element.section_path
             if path and path not in self.sections:
                 self.sections.append(path)

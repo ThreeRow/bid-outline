@@ -8,6 +8,61 @@ from bid_outline.document.source_index import SourceIndex
 from test_collaborative_extraction import document, execute
 
 
+def test_procurement_fields_survive_without_a_chapter_and_keep_flattened_values(tmp_path):
+    front = ['第二章 投标人须知']
+    doc = document([
+        ([], '7.采购需求：提供动力推进设备及配套控制系统，详见第三章。'),
+        ([], '8.合同履行期限：自合同签订起至完成国家验收为止。'),
+        ([], '9.公告期限：自本公告发布之日起五日。'),
+        (front, '730 日历天'), (front, '1.3.2'), (front, '服务期限'),
+        (front, '质量标准'), (front, '合格'), (front, '安全目标'), (front, '零事故'),
+        (front, '政府采购政策'),
+    ])
+    result, _ = asyncio.run(execute(tmp_path, doc, [], directory_assistance=False, stop_after='candidates'))
+    c = [row['element_ids'] for row in result['located_ranges'] if row['category'] == 'C']
+    assert c == [['e0'], ['e1'], ['e3', 'e5'], ['e6', 'e7'], ['e8', 'e9']]
+
+
+def test_technical_scoring_references_keep_numbered_clauses_and_marked_table(tmp_path):
+    demand = ['第四章 采购需求', '技术要求']
+    scoring = ['第五章 评标标准']
+    doc = document([
+        (demand, '8.1人员技术培训方案'),
+        (demand, '培训前摸底，结课按实际操作考核。'),
+        (demand, '8.2售后服务方案'),
+        (demand, '此处未被明确引用。'),
+        (demand, '标注“▲”的内容为重要参数，在评标标准处扣分。'),
+        (demand, '1、检测设备（一期实施）'),
+        (demand, '| 参数 | 说明 |\n| 检测 | ▲精度不得低于规定值 |'),
+        (scoring, '根据第四章第8条第8.1款中的“人员技术培训方案”评估。'),
+        (scoring, '打▲的指标有一项不符合扣1分。'),
+    ])
+    doc.elements[6].kind = 'table'
+    result, _ = asyncio.run(execute(tmp_path, doc, [], directory_assistance=False, stop_after='candidates'))
+    selected = {eid for row in result['located_ranges'] if row['category'] == 'B'
+                for eid in row['element_ids']}
+    assert selected == {'e0', 'e1', 'e5', 'e6', 'e7', 'e8'}
+    references = json.loads((tmp_path / 'stages/scoring_references.json').read_text())
+    assert [(row['reference_element_id'], row['target_element_ids']) for row in references] == [
+        ('e7', ['e0', 'e1']), ('e8', ['e5', 'e6']),
+    ]
+
+
+def test_directory_positions_do_not_duplicate_reader_sections(tmp_path):
+    doc = document([
+        ([], '第三章 投标资料表'),
+        (['第三章 投标资料表'], '第三章 投标资料表'),
+        (['第三章 投标资料表'], '按技术参数响应程度评审。'),
+    ])
+    doc.metadata['reader_sections'] = [{'id': 'S00001', 'parent_id': None, 'title': '第三章 投标资料表'}]
+    for element in doc.elements[1:]:
+        element.source_ref.reader_ref['fragment'] = {'section_id': 'S00001'}
+    result, client = asyncio.run(execute(
+        tmp_path, doc, {'E01': ['B：reader:S00001']}, stop_after='candidates'))
+    assert len(client.requests) == 1
+    assert [r['element_ids'] for r in result['located_ranges'] if r['category'] == 'B'] == [['e1', 'e2']]
+
+
 def test_preface_technical_scoring_table_has_its_own_b_range(tmp_path):
     async def run():
         path = ['投标供应商须知前附表']

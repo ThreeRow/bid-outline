@@ -97,6 +97,14 @@ class TextWorkflowRunner:
         context = '截取内容所属章节：\n' + (' / '.join(chunk.section_context) or '见所给材料的位置说明')
         if sections:
             context += '\n涉及小节：\n' + '\n'.join(sections)
+        if category == 'B' and document.metadata.get('scoring_reference_context'):
+            owned_ids = {ref.reader_ref.get('original_element_id', eid)
+                         for ref in chunk.owned_refs for eid in ref.element_ids}
+            links = list(dict.fromkeys(f"{link['reference_element_id']} 引用 {link['label']}"
+                for link in document.metadata['scoring_reference_context']
+                if owned_ids.intersection(link['target_element_ids'])))
+            if links:
+                context += '\n本段涉及原评分规则明确引用的内容：\n' + '\n'.join(links)
         if self.organization_task('N01-' + category) == 'E02':
             context = '本次寻找的内容：' + CATEGORY_CONTENT[category] + '\n' + context
         return TextMaterial(body, context, '\n\n'.join(supplements))
